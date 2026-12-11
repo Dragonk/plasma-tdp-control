@@ -320,7 +320,9 @@ json_state() {
 tray_config() { echo "${HOME}/.config/plasma-org.kde.plasma.desktop-appletsrc"; }
 
 # Section holding the systray settings. Old Plasma had a dedicated systray
-# containment; Plasma 6 on Arch/SteamOS keeps it as an applet of the panel.
+# containment; Plasma 6 on Arch/SteamOS keeps it as an applet of the panel,
+# often without a parent section header, so find its [General] group by the
+# standard tray applets it lists.
 tray_systray_section() {
     local cfg sid
     cfg="$(tray_config)"
@@ -331,16 +333,16 @@ tray_systray_section() {
         return 0
     fi
     awk '
-        /^\[Containments\]\[[0-9]+\]\[Applets\]\[[0-9]+\]$/ { sec = $0 }
-        /^plugin=org\.kde\.plasma\.private\.systemtray$/ { print sec "[General]"; exit }
+        /^\[Containments\]\[[0-9]+\]\[Applets\]\[[0-9]+\]\[General\]$/ { sec = $0 }
+        /^extraItems=/ && sec != "" && /org\.kde\.plasma\.volume/ { print sec; exit }
     ' "$cfg"
 }
 
 tray_systray_id() {
-    local section
-    section="$(tray_systray_section)" || return 1
-    [ -n "$section" ] || return 1
-    echo "$section" | sed -n 's/^\[Containments\]\[\([0-9]*\)\].*/\1/p'
+    local cfg
+    cfg="$(tray_config)"
+    [ -r "$cfg" ] || return 1
+    sed -n 's/^SystrayContainmentId=\([0-9]*\).*/\1/p' "$cfg" | head -1
 }
 
 qdbus_tray() { # add|remove

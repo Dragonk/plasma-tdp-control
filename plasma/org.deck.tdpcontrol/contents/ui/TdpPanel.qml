@@ -37,8 +37,7 @@ ColumnLayout {
             QQC2.Button {
                 required property string modelData
                 Layout.fillWidth: true
-                checkable: true
-                checked: applet.profile === modelData
+                highlighted: applet.profile === modelData
                 icon.name: applet.profileIcon(modelData)
                 text: applet.profileName(modelData)
                 onClicked: applet.setProfile(modelData)
