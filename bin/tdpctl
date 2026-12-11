@@ -430,7 +430,7 @@ tray_cleanup() {
         {
             if (insec) {
                 buf[++n] = $0
-                if ($0 !~ /^extraItems=org\.deck\.tdpcontrol$/) keep = 0
+                if ($0 != "" && $0 !~ /^extraItems=org\.deck\.tdpcontrol$/) keep = 0
             } else print
         }
         END { if (insec && !keep) for (i = 1; i <= n; i++) print buf[i] }
