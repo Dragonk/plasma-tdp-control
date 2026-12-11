@@ -156,7 +156,17 @@ tdp_apply() { # watts
             ;;
         steamos-root)
             # The root daemon owns the firmware attribute; no polkit prompt.
-            busctl --system call "${BUS_NAME}" "${OBJ}" "$IF_ROOT" SetTdpLimit u "$watts" >/dev/null 2>&1
+            if busctl --system call "${BUS_NAME}" "${OBJ}" "$IF_ROOT" SetTdpLimit u "$watts" >/dev/null 2>&1; then
+                return 0
+            fi
+            # Daemon refused (e.g. no TDP service configured): write the same
+            # firmware attribute ourselves.
+            if [ -r "$ASUS_DIR/current_value" ] && have pkexec; then
+                pkexec "$SELF_DIR/tdpctl-root" set-asus-ppt "$ASUS_DIR" "$watts"
+            else
+                echo "tdpctl: steamos-manager refused the TDP write and no fallback" >&2
+                return 1
+            fi
             ;;
         asus-armoury)
             if [ -w "$ASUS_DIR/current_value" ]; then
