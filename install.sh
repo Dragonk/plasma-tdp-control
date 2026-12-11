@@ -17,8 +17,14 @@ has_plasma() {
 }
 
 restart_plasma() {
-    if command -v systemctl >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user cat plasma-plasmashell.service >/dev/null 2>&1; then
         systemctl --user restart plasma-plasmashell.service 2>/dev/null || true
+    elif command -v kquitapp6 >/dev/null 2>&1 && command -v kstart >/dev/null 2>&1; then
+        kquitapp6 plasmashell 2>/dev/null || true
+        sleep 1
+        kstart plasmashell 2>/dev/null || true
+    else
+        echo "Restart Plasma (or log out and in) to load the applet."
     fi
 }
 
