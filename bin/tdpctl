@@ -319,10 +319,28 @@ json_state() {
 # ---- tray integration ------------------------------------------------------
 tray_config() { echo "${HOME}/.config/plasma-org.kde.plasma.desktop-appletsrc"; }
 
-tray_systray_id() {
-    local cfg; cfg="$(tray_config)"
+# Section holding the systray settings. Old Plasma had a dedicated systray
+# containment; Plasma 6 on Arch/SteamOS keeps it as an applet of the panel.
+tray_systray_section() {
+    local cfg sid
+    cfg="$(tray_config)"
     [ -r "$cfg" ] || return 1
-    sed -n 's/^SystrayContainmentId=\([0-9]*\).*/\1/p' "$cfg" | head -1
+    sid="$(sed -n 's/^SystrayContainmentId=\([0-9]*\).*/\1/p' "$cfg" | head -1)"
+    if [ -n "$sid" ]; then
+        echo "[Containments][${sid}][General]"
+        return 0
+    fi
+    awk '
+        /^\[Containments\]\[[0-9]+\]\[Applets\]\[[0-9]+\]$/ { sec = $0 }
+        /^plugin=org\.kde\.plasma\.private\.systemtray$/ { print sec "[General]"; exit }
+    ' "$cfg"
+}
+
+tray_systray_id() {
+    local section
+    section="$(tray_systray_section)" || return 1
+    [ -n "$section" ] || return 1
+    echo "$section" | sed -n 's/^\[Containments\]\[\([0-9]*\)\].*/\1/p'
 }
 
 qdbus_tray() { # add|remove
@@ -341,14 +359,14 @@ qdbus_tray() { # add|remove
 }
 
 tray_config_edit() { # add|remove
-    local action="$1" cfg sys_id tmp
+    local action="$1" cfg section tmp
     cfg="$(tray_config)"
-    sys_id="$(tray_systray_id)" || return 1
-    [ -n "$sys_id" ] || return 1
+    section="$(tray_systray_section)" || return 1
+    [ -n "$section" ] || return 1
     [ -r "$cfg" ] || return 1
     tmp="$(mktemp)"
-    awk -v id="$sys_id" -v app="$APPID" -v action="$action" '
-        BEGIN { target = "[Containments][" id "][General]"; insec = 0; seen = 0 }
+    awk -v target="$section" -v app="$APPID" -v action="$action" '
+        BEGIN { insec = 0; seen = 0 }
         /^\[/ { insec = ($0 == target); if (insec) seen = 1 }
         insec && /^extraItems=/ {
             n = split(substr($0, index($0, "=") + 1), items, ",")
