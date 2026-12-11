@@ -8,6 +8,7 @@ ColumnLayout {
     property var applet
 
     spacing: Kirigami.Units.smallSpacing
+    Component.onCompleted: console.log("TDP Control panel loaded")
 
     // Header
     RowLayout {
