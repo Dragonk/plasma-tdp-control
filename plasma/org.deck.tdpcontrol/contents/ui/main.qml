@@ -56,10 +56,10 @@ PlasmoidItem {
 
     function profileIcon(id) {
         if (id === "performance")
-            return "speedometer";
+            return "battery-060-profile-performance";
         if (id === "balanced")
-            return "battery-good";
-        return "battery-caution";
+            return "battery-060-profile-balanced";
+        return "battery-060-profile-powersave";
     }
 
     function applyState(j) {
@@ -79,6 +79,12 @@ PlasmoidItem {
         engine: "executable"
         connectedSources: []
         onNewData: function (sourceName, data) {
+            // Write commands do not answer with JSON; the follow-up refresh
+            // fetches the new state instead.
+            if (!/\sjson$/.test(sourceName)) {
+                exec.disconnectSource(sourceName);
+                return;
+            }
             var out = (data["stdout"] || "").trim();
             var code = data["exit code"];
             try {
@@ -87,7 +93,9 @@ PlasmoidItem {
             } catch (e) {
                 root.busy = false;
                 root.available = false;
-                root.statusText = t("Błąd backendu", "Backend error") + (code !== undefined ? " (" + code + ")" : "");
+                var err = (data["stderr"] || "").trim().split("\n").pop();
+                root.statusText = t("Błąd backendu", "Backend error") +
+                    (err ? ": " + err : (code !== undefined ? " (" + code + ")" : ""));
             }
             exec.disconnectSource(sourceName);
         }
