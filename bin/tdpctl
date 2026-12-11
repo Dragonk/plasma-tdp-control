@@ -328,6 +328,7 @@ tray_systray_id() {
 qdbus_tray() { # add|remove
     local action="$1" sys_id qdbus script result
     sys_id="$(tray_systray_id)" || return 1
+    [ -n "$sys_id" ] || return 1
     qdbus="$(command -v qdbus6 || command -v qdbus || true)"
     [ -n "$qdbus" ] || return 1
     if [ "$action" = add ]; then
@@ -343,6 +344,7 @@ tray_config_edit() { # add|remove
     local action="$1" cfg sys_id tmp
     cfg="$(tray_config)"
     sys_id="$(tray_systray_id)" || return 1
+    [ -n "$sys_id" ] || return 1
     [ -r "$cfg" ] || return 1
     tmp="$(mktemp)"
     awk -v id="$sys_id" -v app="$APPID" -v action="$action" '
@@ -386,6 +388,36 @@ tray_add() {
         echo "could not register in the tray; enable TDP Control in tray settings" >&2
         return 1
     fi
+    tray_cleanup || true
+}
+
+# Drop a stray "[Containments][][General]" section older installs created
+# when the systray containment id could not be found.
+tray_cleanup() {
+    local cfg tmp
+    cfg="$(tray_config)"
+    [ -r "$cfg" ] || return 1
+    grep -q '^\[Containments\]\[\]\[General\]$' "$cfg" || return 0
+    tmp="$(mktemp)"
+    awk '
+        BEGIN { insec = 0; keep = 1; n = 0 }
+        /^\[/ {
+            if (insec && !keep) for (i = 1; i <= n; i++) print buf[i]
+            insec = ($0 == "[Containments][][General]")
+            keep = 1; n = 0
+            if (insec) { buf[++n] = $0; next }
+            print
+            next
+        }
+        {
+            if (insec) {
+                buf[++n] = $0
+                if ($0 !~ /^extraItems=org\.deck\.tdpcontrol$/) keep = 0
+            } else print
+        }
+        END { if (insec && !keep) for (i = 1; i <= n; i++) print buf[i] }
+    ' "$cfg" > "$tmp"
+    mv "$tmp" "$cfg"
 }
 
 tray_remove() {
@@ -433,6 +465,7 @@ case "$cmd" in
         busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_BATT" MaxChargeLevel i "$value" >/dev/null ;;
     tray-add) tray_add ;;
     tray-remove) tray_remove ;;
+    tray-cleanup) tray_cleanup ;;
     version) echo "tdpctl 1.0" ;;
     *)
         echo "Usage: tdpctl <json|probe|set-profile|set-tdp|enable-tdp|disable-tdp|set-gpu-level|set-gpu-clock|set-charge-limit|tray-add|tray-remove|version>" >&2

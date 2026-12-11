@@ -33,6 +33,16 @@ PlasmoidItem {
     readonly property var gpu: state.gpu || ({})
     readonly property var battery: state.battery || ({})
 
+    toolTipMainText: "TDP Control"
+    toolTipSubText: {
+        var parts = [];
+        if (root.profile)
+            parts.push(root.profileName(root.profile));
+        if (root.tdp.available === true)
+            parts.push(root.tdp.enabled === true ? root.tdp.value + " W" : "auto TDP");
+        return parts.join(" · ");
+    }
+
     function t(pl, en) {
         return Qt.locale().name.indexOf("pl") === 0 ? pl : en;
     }
@@ -121,7 +131,7 @@ PlasmoidItem {
 
     Timer {
         id: poll
-        interval: root.expanded ? 3000 : 10000
+        interval: controlPopup.visible ? 3000 : 10000
         repeat: true
         running: true
         triggeredOnStart: true
@@ -149,7 +159,7 @@ PlasmoidItem {
         Layout.minimumWidth: Kirigami.Units.iconSizes.smallMedium
         Layout.minimumHeight: Kirigami.Units.iconSizes.smallMedium
         hoverEnabled: true
-        onClicked: root.expanded = !root.expanded
+        onClicked: controlPopup.visible = !controlPopup.visible
 
         Kirigami.Icon {
             anchors.fill: parent
@@ -158,263 +168,27 @@ PlasmoidItem {
         }
     }
 
-    fullRepresentation: Item {
-        implicitWidth: Kirigami.Units.gridUnit * 19
-        implicitHeight: panel.implicitHeight + Kirigami.Units.largeSpacing * 2
+    fullRepresentation: TdpPanel {
+        applet: root
+    }
 
-        ColumnLayout {
-            id: panel
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: Kirigami.Units.largeSpacing
-            spacing: Kirigami.Units.smallSpacing
+    PlasmaCore.AppletPopup {
+        id: controlPopup
+        visible: false
+        appletInterface: root
+        hideOnWindowDeactivate: true
 
-            // Header
-            RowLayout {
-                Layout.fillWidth: true
-                Kirigami.Icon {
-                    source: "speedometer"
-                    implicitWidth: Kirigami.Units.iconSizes.small
-                    implicitHeight: Kirigami.Units.iconSizes.small
-                }
-                Kirigami.Heading {
-                    level: 3
-                    text: root.t("Zasilanie", "Power")
-                    Layout.fillWidth: true
-                }
-                QQC2.Label {
-                    text: root.state.device || ""
-                    opacity: 0.6
-                    font.pointSize: Kirigami.Theme.smallFont.pointSize
-                }
-            }
+        mainItem: QQC2.ScrollView {
+            id: controlScroll
+            width: Kirigami.Units.gridUnit * 21
+            height: Kirigami.Units.gridUnit * 30
+            contentWidth: availableWidth
+            contentHeight: panelItem.implicitHeight
 
-            // The three built-in power modes
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                visible: root.profiles.length > 0
-
-                Repeater {
-                    model: root.profiles
-                    delegate: QQC2.Button {
-                        id: profileButton
-                        required property string modelData
-                        Layout.fillWidth: true
-                        highlighted: root.profile === modelData
-                        icon.name: root.profileIcon(modelData)
-                        text: root.profileName(modelData)
-                        onClicked: root.setProfile(modelData)
-                    }
-                }
-            }
-
-            Kirigami.Separator {
-                Layout.fillWidth: true
-                visible: root.tdp.available === true || root.gpu.available === true
-            }
-
-            // TDP limit
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                visible: root.tdp.available === true
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    QQC2.Label {
-                        text: root.t("Limit TDP", "TDP limit")
-                        Layout.fillWidth: true
-                    }
-                    QQC2.Label {
-                        text: root.tdp.enabled === true && root.tdp.value > 0 ? root.tdp.value + " W" : "auto"
-                        font.bold: true
-                    }
-                    QQC2.Switch {
-                        id: tdpSwitch
-                        property bool syncing: false
-                        onToggled: if (!syncing) root.run(checked ? "enable-tdp" : "disable-tdp")
-                        Connections {
-                            target: root
-                            function onStateChanged() {
-                                tdpSwitch.syncing = true;
-                                tdpSwitch.checked = root.tdp.enabled === true;
-                                tdpSwitch.syncing = false;
-                            }
-                        }
-                    }
-                }
-
-                QQC2.Slider {
-                    id: tdpSlider
-                    Layout.fillWidth: true
-                    enabled: root.tdp.enabled === true
-                    from: root.tdp.min || 0
-                    to: root.tdp.max || 0
-                    stepSize: 1
-                    snapMode: QQC2.Slider.SnapAlways
-                    onMoved: tdpApply.restart()
-                    onPressedChanged: if (!pressed) root.setTdp(value)
-                    Timer {
-                        id: tdpApply
-                        interval: 250
-                        onTriggered: if (!tdpSlider.pressed) root.setTdp(tdpSlider.value)
-                    }
-                    Connections {
-                        target: root
-                        function onStateChanged() {
-                            if (!tdpSlider.pressed)
-                                tdpSlider.value = root.tdp.enabled === true && root.tdp.value > 0 ? root.tdp.value : tdpSlider.from;
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    visible: root.tdp.enabled === true
-
-                    Repeater {
-                        model: [5, 10, 15, 18, 20, 25, 30]
-                        delegate: QQC2.Button {
-                            id: presetButton
-                            required property int modelData
-                            visible: modelData >= (root.tdp.min || 0) && modelData <= (root.tdp.max || 0)
-                            Layout.fillWidth: visible
-                            text: modelData + " W"
-                            flat: true
-                            onClicked: root.setTdp(modelData)
-                        }
-                    }
-
-                    QQC2.TextField {
-                        id: tdpInput
-                        Layout.preferredWidth: Kirigami.Units.gridUnit * 4
-                        placeholderText: "W"
-                        inputMethodHints: Qt.ImhDigitsOnly
-                        validator: IntValidator {
-                            bottom: root.tdp.min || 0
-                            top: root.tdp.max || 0
-                        }
-                        onAccepted: if (acceptableInput) root.setTdp(parseInt(text))
-                    }
-                }
-            }
-
-            // Manual GPU clock
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                visible: root.gpu.available === true
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    QQC2.Label {
-                        text: root.t("Taktowanie GPU", "GPU clock")
-                        Layout.fillWidth: true
-                    }
-                    QQC2.Label {
-                        text: root.gpu.manual ? root.gpu.clock + " MHz" : "auto"
-                        font.bold: true
-                    }
-                    QQC2.Switch {
-                        id: gpuSwitch
-                        property bool syncing: false
-                        onToggled: if (!syncing) root.setGpuManual(checked)
-                        Connections {
-                            target: root
-                            function onStateChanged() {
-                                gpuSwitch.syncing = true;
-                                gpuSwitch.checked = root.gpu.manual === true;
-                                gpuSwitch.syncing = false;
-                            }
-                        }
-                    }
-                }
-
-                QQC2.Slider {
-                    id: gpuSlider
-                    Layout.fillWidth: true
-                    enabled: root.gpu.manual === true
-                    from: root.gpu.clockMin || 0
-                    to: root.gpu.clockMax || 0
-                    stepSize: 50
-                    snapMode: QQC2.Slider.SnapAlways
-                    onMoved: gpuApply.restart()
-                    onPressedChanged: if (!pressed) root.setGpuClock(value)
-                    Timer {
-                        id: gpuApply
-                        interval: 250
-                        onTriggered: if (!gpuSlider.pressed) root.setGpuClock(gpuSlider.value)
-                    }
-                    Connections {
-                        target: root
-                        function onStateChanged() {
-                            if (!gpuSlider.pressed)
-                                gpuSlider.value = root.gpu.manual === true && root.gpu.clock > 0 ? root.gpu.clock : gpuSlider.from;
-                        }
-                    }
-                }
-            }
-
-            // Battery charge limit
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                visible: root.battery.available === true
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    QQC2.Label {
-                        text: root.t("Limit ładowania", "Charge limit")
-                        Layout.fillWidth: true
-                    }
-                    QQC2.Label {
-                        text: root.battery.limit > 0 ? root.battery.limit + "%" : root.t("wyłączony", "off")
-                        font.bold: true
-                    }
-                    QQC2.Switch {
-                        id: chargeSwitch
-                        property bool syncing: false
-                        onToggled: if (!syncing) root.run(checked ? "set-charge-limit 80" : "set-charge-limit off")
-                        Connections {
-                            target: root
-                            function onStateChanged() {
-                                chargeSwitch.syncing = true;
-                                chargeSwitch.checked = root.battery.limit > 0;
-                                chargeSwitch.syncing = false;
-                            }
-                        }
-                    }
-                }
-
-                QQC2.Slider {
-                    id: chargeSlider
-                    Layout.fillWidth: true
-                    enabled: root.battery.limit > 0
-                    from: root.battery.min || 10
-                    to: 100
-                    stepSize: 5
-                    snapMode: QQC2.Slider.SnapAlways
-                    onPressedChanged: if (!pressed) root.setChargeLimit(value)
-                    Connections {
-                        target: root
-                        function onStateChanged() {
-                            if (!chargeSlider.pressed)
-                                chargeSlider.value = root.battery.limit > 0 ? root.battery.limit : 80;
-                        }
-                    }
-                }
-            }
-
-            QQC2.Label {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: root.statusText
-                color: Kirigami.Theme.negativeTextColor
-                wrapMode: Text.WordWrap
-                font.pointSize: Kirigami.Theme.smallFont.pointSize
+            TdpPanel {
+                id: panelItem
+                applet: root
+                width: controlScroll.availableWidth
             }
         }
     }
@@ -425,6 +199,28 @@ PlasmoidItem {
             text: root.t("Odśwież", "Refresh")
             icon.name: "view-refresh"
             onTriggered: root.refresh()
+        },
+        PlasmaCore.Action {
+            text: root.t("Tryb zasilania", "Power mode")
+            enabled: false
+        },
+        PlasmaCore.Action {
+            text: root.profileName("performance")
+            checkable: true
+            checked: root.profile === "performance"
+            onTriggered: root.setProfile("performance")
+        },
+        PlasmaCore.Action {
+            text: root.profileName("balanced")
+            checkable: true
+            checked: root.profile === "balanced"
+            onTriggered: root.setProfile("balanced")
+        },
+        PlasmaCore.Action {
+            text: root.profileName("low-power")
+            checkable: true
+            checked: root.profile === "low-power" || root.profile === "power-saver"
+            onTriggered: root.setProfile(root.profiles.indexOf("low-power") !== -1 ? "low-power" : "power-saver")
         }
     ]
 }
