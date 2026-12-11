@@ -1,0 +1,431 @@
+#!/usr/bin/env bash
+# tdpctl - performance profile, TDP limit and GPU clock control for
+# SteamOS-like handhelds (SteamOS, CachyOS Handheld, Bazzite).
+#
+# Backends are detected at runtime:
+#   profiles : steamos-manager PerformanceProfile1 -> power-profiles-daemon
+#   TDP read : steamos-manager TdpLimit1 -> asus-armoury ppt_pl1_spl -> amdgpu hwmon
+#   TDP write: steamos-manager TdpLimit1 -> steamos-manager RootManager
+#              (the daemon Steam itself uses) -> asus-armoury via pkexec
+#   GPU clock: steamos-manager GpuPerformanceLevel1
+#   charge   : steamos-manager BatteryChargeLimit1
+#
+# The applet (org.deck.tdpcontrol) calls this script; it also works standalone:
+#   tdpctl json | tdpctl set-profile performance | tdpctl set-tdp 15
+set -u
+
+BUS_NAME="com.steampowered.SteamOSManager1"
+OBJ="/com/steampowered/SteamOSManager1"
+IF_PROFILE="${BUS_NAME}.PerformanceProfile1"
+IF_TDP="${BUS_NAME}.TdpLimit1"
+IF_GPU="${BUS_NAME}.GpuPerformanceLevel1"
+IF_BATT="${BUS_NAME}.BatteryChargeLimit1"
+IF_MGR="${BUS_NAME}.Manager2"
+IF_ROOT="${BUS_NAME}.RootManager"
+PPD_NAME="net.hadess.PowerProfiles"
+PPD_OBJ="/net/hadess/PowerProfiles"
+PPD_IFACE="org.freedesktop.UPower.PowerProfiles"
+ASUS_DIR="${TDPCTL_ASUS_DIR:-/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl}"
+APPID="org.deck.tdpcontrol"
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/tdpctl"
+
+# Last manual limit, so switching TDP back on restores it
+remember_tdp() { mkdir -p "$CACHE_DIR" 2>/dev/null; echo "$1" > "$CACHE_DIR/last-tdp" 2>/dev/null || true; }
+remembered_tdp() { cat "$CACHE_DIR/last-tdp" 2>/dev/null || true; }
+
+bus_args() { case "${1:-user}" in system) echo "--system" ;; *) echo "--user" ;; esac; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# ---- steamos-manager helpers ----------------------------------------------
+sm_raw() { # bus iface prop
+    busctl $(bus_args "$1") get-property "${BUS_NAME}" "${OBJ}" "$2" "$3" 2>/dev/null
+}
+
+sm_has_iface() { # bus iface
+    busctl $(bus_args "$1") introspect "${BUS_NAME}" "${OBJ}" 2>/dev/null | grep -qF "$2"
+}
+
+# First bus that exports an interface (user preferred, then system)
+sm_bus_for() { # iface -> user|system|""
+    local iface="$1" bus
+    for bus in user system; do
+        if sm_has_iface "$bus" "$iface"; then
+            echo "$bus"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# "s \"balanced\"" -> balanced ; "u 15" -> 15 ; "as 3 \"a\" \"b\"" -> a b
+sm_value() { # raw
+    local raw="$1"
+    raw="${raw#? }"        # drop the type letter
+    raw="${raw%\"}"; raw="${raw#\"}"
+    echo "$raw"
+}
+
+sm_str() { sm_value "$(sm_raw "$1" "$2" "$3")"; }
+sm_uint() { local v; v="$(sm_value "$(sm_raw "$1" "$2" "$3")")"; echo "${v:-0}"; }
+sm_list() { sm_raw "$1" "$2" "$3" | grep -o '"[^"]*"' | tr -d '"'; }
+
+# ---- portable JSON helpers -------------------------------------------------
+json_str() { # escape and quote
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    printf '"%s"' "$s"
+}
+
+json_int() { case "$1" in ''|*[!0-9-]*) echo 0 ;; *) echo "$1" ;; esac; }
+
+# ---- TDP read --------------------------------------------------------------
+asus_read() { # value min max
+    [ -r "$ASUS_DIR/current_value" ] || return 1
+    echo "$(cat "$ASUS_DIR/current_value" 2>/dev/null) \
+$(cat "$ASUS_DIR/min_value" 2>/dev/null) \
+$(cat "$ASUS_DIR/max_value" 2>/dev/null)"
+}
+
+hwmon_dir() {
+    local h
+    for h in /sys/class/hwmon/hwmon*; do
+        [ -r "$h/name" ] || continue
+        if [ "$(cat "$h/name" 2>/dev/null)" = "amdgpu" ] && [ -r "$h/power1_cap" ]; then
+            echo "$h"
+            return 0
+        fi
+    done
+    return 1
+}
+
+uw_to_w() { echo "$(( ${1:-0} / 1000000 ))"; }
+
+tdp_read() { # value min max source
+    local bus
+    if bus="$(sm_bus_for "$IF_TDP")"; then
+        echo "$(sm_uint "$bus" "$IF_TDP" TdpLimit) $(sm_uint "$bus" "$IF_TDP" TdpLimitMin) $(sm_uint "$bus" "$IF_TDP" TdpLimitMax) steamos-manager"
+        return
+    fi
+    local v m M h
+    if v="$(asus_read)"; then
+        echo "$v asus-armoury"
+        return
+    fi
+    if h="$(hwmon_dir)"; then
+        echo "$(uw_to_w "$(cat "$h/power1_cap")") $(uw_to_w "$(cat "$h/power1_cap_min")") $(uw_to_w "$(cat "$h/power1_cap_max")") amdgpu-hwmon"
+        return
+    fi
+    echo "0 0 0 none"
+}
+
+# Best write backend, the same one Steam uses when it exists
+tdp_backend() {
+    if sm_bus_for "$IF_TDP" >/dev/null; then
+        echo "steamos-manager"
+    elif busctl --system introspect "$BUS_NAME" "$OBJ" 2>/dev/null | grep -q 'SetTdpLimit'; then
+        echo "steamos-root"
+    elif [ -r "$ASUS_DIR/current_value" ]; then
+        echo "asus-armoury"
+    elif hwmon_dir >/dev/null; then
+        echo "amdgpu-hwmon"
+    elif have ryzenadj; then
+        echo "ryzenadj"
+    else
+        echo "none"
+    fi
+}
+
+tdp_state() { # "enabled value min max backend"
+    local value min max source backend enabled=1
+    read -r value min max source <<<"$(tdp_read)"
+    backend="$(tdp_backend)"
+    [ "$value" -ge "$max" ] 2>/dev/null && [ "$max" -gt 0 ] && enabled=0
+    echo "$enabled $value $min $max $backend"
+}
+
+# ---- TDP write -------------------------------------------------------------
+tdp_apply() { # watts
+    local watts="$1" bus
+    case "$(tdp_backend)" in
+        steamos-manager)
+            bus="$(sm_bus_for "$IF_TDP")"
+            busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_TDP" TdpLimit u "$watts" >/dev/null 2>&1
+            ;;
+        steamos-root)
+            # The root daemon owns the firmware attribute; no polkit prompt.
+            busctl --system call "${BUS_NAME}" "${OBJ}" "$IF_ROOT" SetTdpLimit u "$watts" >/dev/null 2>&1
+            ;;
+        asus-armoury)
+            if [ -w "$ASUS_DIR/current_value" ]; then
+                echo "$watts" > "$ASUS_DIR/current_value" 2>/dev/null && return 0
+            fi
+            if have pkexec; then
+                pkexec "$SELF_DIR/tdpctl-root" set-asus-ppt "$ASUS_DIR" "$watts"
+            else
+                echo "tdpctl: asus-armoury TDP needs root (no pkexec)" >&2
+                return 1
+            fi
+            ;;
+        amdgpu-hwmon)
+            local h micro
+            h="$(hwmon_dir)"
+            micro="$(( watts * 1000000 ))"
+            if [ -w "$h/power1_cap" ]; then
+                echo "$micro" > "$h/power1_cap" 2>/dev/null && return 0
+            fi
+            if have pkexec; then
+                pkexec "$SELF_DIR/tdpctl-root" set-hwmon-cap "$h" "$micro"
+            else
+                echo "tdpctl: amdgpu power1_cap needs root (no pkexec)" >&2
+                return 1
+            fi
+            ;;
+        ryzenadj)
+            if [ "$(id -u)" -eq 0 ]; then
+                ryzenadj --stapm-limit="$(( watts * 1000 ))" --fast-limit="$(( watts * 1000 ))" --slow-limit="$(( watts * 1000 ))" >/dev/null
+            elif have pkexec; then
+                pkexec ryzenadj --stapm-limit="$(( watts * 1000 ))" --fast-limit="$(( watts * 1000 ))" --slow-limit="$(( watts * 1000 ))"
+            else
+                echo "tdpctl: ryzenadj needs root (no pkexec)" >&2
+                return 1
+            fi
+            ;;
+        *)
+            echo "tdpctl: no TDP backend on this system" >&2
+            return 1
+            ;;
+    esac
+}
+
+# ---- profiles --------------------------------------------------------------
+profile_bus() { sm_bus_for "$IF_PROFILE" || true; }
+
+ppd_profiles() {
+    powerprofilesctl list 2>/dev/null | sed -n 's/^[ *]*\([a-z-]*\):$/\1/p'
+}
+
+profile_list() {
+    local bus; bus="$(profile_bus)"
+    if [ -n "$bus" ]; then
+        sm_list "$bus" "$IF_PROFILE" AvailablePerformanceProfiles
+    elif have powerprofilesctl; then
+        ppd_profiles
+    fi
+}
+
+profile_current() {
+    local bus; bus="$(profile_bus)"
+    if [ -n "$bus" ]; then
+        sm_str "$bus" "$IF_PROFILE" PerformanceProfile
+    elif have powerprofilesctl; then
+        powerprofilesctl get 2>/dev/null
+    fi
+}
+
+profile_suggested() {
+    local bus; bus="$(profile_bus)"
+    [ -n "$bus" ] && sm_str "$bus" "$IF_PROFILE" SuggestedDefaultPerformanceProfile
+}
+
+profile_set() { # name
+    local name="$1" bus
+    bus="$(profile_bus)"
+    if [ -n "$bus" ]; then
+        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_PROFILE" PerformanceProfile s "$name" >/dev/null 2>&1
+    elif have powerprofilesctl; then
+        powerprofilesctl set "$name" >/dev/null 2>&1
+    else
+        echo "tdpctl: no profile backend" >&2
+        return 1
+    fi
+}
+
+# ---- JSON ------------------------------------------------------------------
+json_state() {
+    local device="" profiles="" profile="" suggested="" first=1 p
+    local gpu_bus gpu_levels="" gpu_level="" gpu_manual=false gpu_clock=0 gpu_cmin=0 gpu_cmax=0
+    local batt_bus batt_limit=-1 batt_min=10
+    local t_enabled t_value t_min t_max t_backend
+
+    local mgr_bus; mgr_bus="$(sm_bus_for "$IF_MGR" || true)"
+    if [ -n "$mgr_bus" ]; then
+        device="$(sm_raw "$mgr_bus" "$IF_MGR" DeviceModel | grep -o '"[^"]*"' | tr -d '"' | tail -1)"
+    fi
+
+    for p in $(profile_list); do
+        [ $first -eq 1 ] || profiles="$profiles,"
+        profiles="$profiles$(json_str "$p")"
+        first=0
+    done
+    profile="$(profile_current)"
+    suggested="$(profile_suggested)"
+
+    read -r t_enabled t_value t_min t_max t_backend <<<"$(tdp_state)"
+
+    gpu_bus="$(sm_bus_for "$IF_GPU" || true)"
+    if [ -n "$gpu_bus" ]; then
+        gpu_levels="$(sm_list "$gpu_bus" "$IF_GPU" AvailableGpuPerformanceLevels | paste -sd, -)"
+        gpu_level="$(sm_str "$gpu_bus" "$IF_GPU" GpuPerformanceLevel)"
+        [ "$gpu_level" = "manual" ] && gpu_manual=true
+        gpu_clock="$(sm_uint "$gpu_bus" "$IF_GPU" ManualGpuClock)"
+        gpu_cmin="$(sm_uint "$gpu_bus" "$IF_GPU" ManualGpuClockMin)"
+        gpu_cmax="$(sm_uint "$gpu_bus" "$IF_GPU" ManualGpuClockMax)"
+    fi
+
+    batt_bus="$(sm_bus_for "$IF_BATT" || true)"
+    if [ -n "$batt_bus" ]; then
+        batt_limit="$(sm_uint "$batt_bus" "$IF_BATT" MaxChargeLevel)"
+        batt_min="$(sm_uint "$batt_bus" "$IF_BATT" SuggestedMinimumLimit)"
+    fi
+
+    local tdp_available=false
+    [ "$t_backend" != "none" ] && tdp_available=true
+
+    printf '{'
+    printf '"ok":true,'
+    printf '"device":%s,' "$(json_str "$device")"
+    printf '"profiles":[%s],' "$profiles"
+    printf '"profile":%s,' "$(json_str "$profile")"
+    printf '"suggested":%s,' "$(json_str "$suggested")"
+    printf '"tdp":{"available":%s,"enabled":%s,"value":%s,"min":%s,"max":%s,"backend":%s},' \
+        "$tdp_available" "$([ "$t_enabled" = 1 ] && echo true || echo false)" \
+        "$(json_int "$t_value")" "$(json_int "$t_min")" "$(json_int "$t_max")" \
+        "$(json_str "$t_backend")"
+    printf '"gpu":{"available":%s,"levels":[%s],"level":%s,"manual":%s,"clock":%s,"clockMin":%s,"clockMax":%s},' \
+        "$([ -n "$gpu_bus" ] && echo true || echo false)" \
+        "$(printf '%s' "$gpu_levels" | sed 's/[^,]*/"&"/g; s/""//g')" \
+        "$(json_str "$gpu_level")" "$gpu_manual" \
+        "$(json_int "$gpu_clock")" "$(json_int "$gpu_cmin")" "$(json_int "$gpu_cmax")"
+    printf '"battery":{"available":%s,"limit":%s,"min":%s}' \
+        "$([ -n "$batt_bus" ] && echo true || echo false)" \
+        "$(json_int "$batt_limit")" "$(json_int "$batt_min")"
+    printf '}'
+    echo
+}
+
+# ---- tray integration ------------------------------------------------------
+tray_config() { echo "${HOME}/.config/plasma-org.kde.plasma.desktop-appletsrc"; }
+
+tray_systray_id() {
+    local cfg; cfg="$(tray_config)"
+    [ -r "$cfg" ] || return 1
+    sed -n 's/^SystrayContainmentId=\([0-9]*\).*/\1/p' "$cfg" | head -1
+}
+
+qdbus_tray() { # add|remove
+    local action="$1" sys_id qdbus script result
+    sys_id="$(tray_systray_id)" || return 1
+    qdbus="$(command -v qdbus6 || command -v qdbus || true)"
+    [ -n "$qdbus" ] || return 1
+    if [ "$action" = add ]; then
+        script="var s = desktopById(${sys_id}); if (s) { s.currentConfigGroup = ['General']; var extra = s.readConfig('extraItems') || ''; var items = extra.length ? extra.split(',') : []; if (items.indexOf('${APPID}') === -1) { items.push('${APPID}'); s.writeConfig('extraItems', items.join(',')); } var hidden = s.readConfig('hiddenItems') || ''; var hiddenItems = hidden.length ? hidden.split(',') : []; var i = hiddenItems.indexOf('${APPID}'); if (i !== -1) { hiddenItems.splice(i, 1); s.writeConfig('hiddenItems', hiddenItems.join(',')); } s.reloadConfig(); print('ok'); } else { print('no-systray'); }"
+    else
+        script="var s = desktopById(${sys_id}); if (s) { s.currentConfigGroup = ['General']; var extra = s.readConfig('extraItems') || ''; var items = extra.length ? extra.split(',') : []; var i = items.indexOf('${APPID}'); if (i !== -1) { items.splice(i, 1); s.writeConfig('extraItems', items.join(',')); } s.reloadConfig(); print('ok'); } else { print('no-systray'); }"
+    fi
+    result="$("$qdbus" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$script" 2>/dev/null || true)"
+    [ "$result" = "ok" ]
+}
+
+tray_config_edit() { # add|remove
+    local action="$1" cfg sys_id tmp
+    cfg="$(tray_config)"
+    sys_id="$(tray_systray_id)" || return 1
+    [ -r "$cfg" ] || return 1
+    tmp="$(mktemp)"
+    awk -v id="$sys_id" -v app="$APPID" -v action="$action" '
+        BEGIN { target = "[Containments][" id "][General]"; insec = 0; seen = 0 }
+        /^\[/ { insec = ($0 == target); if (insec) seen = 1 }
+        insec && /^extraItems=/ {
+            n = split(substr($0, index($0, "=") + 1), items, ",")
+            out = ""
+            for (i = 1; i <= n; i++) {
+                if (items[i] == "" || items[i] == app) continue
+                out = (out == "" ? items[i] : out "," items[i])
+            }
+            if (action == "add") out = (out == "" ? app : out "," app)
+            print "extraItems=" out
+            next
+        }
+        insec && /^hiddenItems=/ {
+            n = split(substr($0, index($0, "=") + 1), items, ",")
+            out = ""
+            for (i = 1; i <= n; i++) {
+                if (items[i] == "" || items[i] == app) continue
+                out = (out == "" ? items[i] : out "," items[i])
+            }
+            print "hiddenItems=" out
+            next
+        }
+        { print }
+        END {
+            if (!seen && action == "add") { print ""; print target; print "extraItems=" app }
+        }
+    ' "$cfg" > "$tmp"
+    mv "$tmp" "$cfg"
+}
+
+tray_add() {
+    if qdbus_tray add; then
+        echo "registered in the tray (qdbus)"
+    elif tray_config_edit add; then
+        echo "registered in the tray config (restart Plasma to apply)"
+    else
+        echo "could not register in the tray; enable TDP Control in tray settings" >&2
+        return 1
+    fi
+}
+
+tray_remove() {
+    qdbus_tray remove 2>/dev/null || true
+    tray_config_edit remove 2>/dev/null || true
+}
+
+# ---- main ------------------------------------------------------------------
+cmd="${1:-json}"
+shift || true
+
+case "$cmd" in
+    json) json_state ;;
+    probe)
+        echo "tdp read:    $(tdp_read)"
+        echo "tdp backend: $(tdp_backend)"
+        echo "profile bus: $(profile_bus || echo none)"
+        echo "gpu bus:     $(sm_bus_for "$IF_GPU" || echo none)"
+        echo "batt bus:    $(sm_bus_for "$IF_BATT" || echo none)"
+        ;;
+    set-profile) profile_set "${1:?profile name required}" ;;
+    set-tdp)
+        remember_tdp "${1:?watts required}"
+        tdp_apply "$1" ;;
+    enable-tdp)
+        read -r _ _ t_min t_max _ <<<"$(tdp_state)"
+        watts="${1:-$(remembered_tdp)}"
+        [ -n "$watts" ] || watts=15
+        [ "$watts" -lt "$t_min" ] && watts="$t_min"
+        [ "$watts" -gt "$t_max" ] && watts="$t_max"
+        remember_tdp "$watts"
+        tdp_apply "$watts" ;;
+    disable-tdp)
+        read -r _ _ _ t_max _ <<<"$(tdp_state)"
+        tdp_apply "$t_max" ;;
+    set-gpu-level)
+        bus="$(sm_bus_for "$IF_GPU")" || { echo "tdpctl: no GPU backend" >&2; exit 1; }
+        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" GpuPerformanceLevel s "${1:?level required}" >/dev/null ;;
+    set-gpu-clock)
+        bus="$(sm_bus_for "$IF_GPU")" || { echo "tdpctl: no GPU backend" >&2; exit 1; }
+        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" ManualGpuClock u "${1:?mhz required}" >/dev/null ;;
+    set-charge-limit)
+        bus="$(sm_bus_for "$IF_BATT")" || { echo "tdpctl: no battery backend" >&2; exit 1; }
+        if [ "${1:-off}" = off ]; then value=-1; else value="${1:?percent required}"; fi
+        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_BATT" MaxChargeLevel i "$value" >/dev/null ;;
+    tray-add) tray_add ;;
+    tray-remove) tray_remove ;;
+    version) echo "tdpctl 1.0" ;;
+    *)
+        echo "Usage: tdpctl <json|probe|set-profile|set-tdp|enable-tdp|disable-tdp|set-gpu-level|set-gpu-clock|set-charge-limit|tray-add|tray-remove|version>" >&2
+        exit 2
+        ;;
+esac

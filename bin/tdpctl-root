@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# tdpctl-root - minimal privileged helper for tdpctl.
+#
+# Only meant to be called through pkexec by tdpctl when the amdgpu hwmon
+# power cap has to be written (sysfs is root-owned). Every argument is
+# validated: the path must be a real amdgpu hwmon device and the requested
+# cap must stay within its advertised range.
+set -euo pipefail
+
+usage() { echo "Usage: tdpctl-root set-asus-ppt <ppt_pl1_spl-dir> <watts> | set-hwmon-cap <hwmon-dir> <microwatts>" >&2; exit 2; }
+
+[ "$(id -u)" -eq 0 ] || { echo "tdpctl-root: must run as root" >&2; exit 1; }
+
+case "${1:-}" in
+    set-asus-ppt)
+        dir="${2:-}"
+        watts="${3:-}"
+        case "$dir" in
+            /sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl) ;;
+            *) usage ;;
+        esac
+        case "$watts" in
+            ''|*[!0-9]*) usage ;;
+        esac
+        min="$(cat "$dir/min_value" 2>/dev/null || echo 0)"
+        max="$(cat "$dir/max_value" 2>/dev/null || echo 0)"
+        if [ "$watts" -lt "$min" ] || [ "$watts" -gt "$max" ]; then
+            echo "tdpctl-root: $watts W outside $min..$max" >&2
+            exit 2
+        fi
+        echo "$watts" > "$dir/current_value"
+        echo "TDP limit set to $watts W"
+        ;;
+    set-hwmon-cap)
+        hw="${2:-}"
+        micro="${3:-}"
+        case "$hw" in
+            /sys/class/hwmon/hwmon*) ;;
+            *) usage ;;
+        esac
+        case "$micro" in
+            ''|*[!0-9]*) usage ;;
+        esac
+        [ -r "$hw/name" ] && [ "$(cat "$hw/name")" = "amdgpu" ] || {
+            echo "tdpctl-root: not an amdgpu hwmon device" >&2
+            exit 2
+        }
+        cap_min="$(cat "$hw/power1_cap_min" 2>/dev/null || echo 0)"
+        cap_max="$(cat "$hw/power1_cap_max" 2>/dev/null || echo 0)"
+        if [ "$micro" -lt "$cap_min" ] || [ "$micro" -gt "$cap_max" ]; then
+            echo "tdpctl-root: $micro uW outside $cap_min..$cap_max" >&2
+            exit 2
+        fi
+        echo "$micro" > "$hw/power1_cap"
+        echo "TDP cap set to $(( micro / 1000000 )) W"
+        ;;
+    *)
+        usage
+        ;;
+esac

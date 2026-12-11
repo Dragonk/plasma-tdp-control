@@ -1,0 +1,23 @@
+{
+  "KPackageStructure": "Plasma/Applet",
+  "KPlugin": {
+    "Id": "org.deck.tdpcontrol",
+    "Name": "TDP Control",
+    "Name[pl]": "Kontrola TDP",
+    "Description": "Performance profile, TDP limit and GPU clock for SteamOS handhelds",
+    "Description[pl]": "Profil wydajnosci, limit TDP i taktowanie GPU dla handheldow SteamOS",
+    "Icon": "speedometer",
+    "Version": "1.0",
+    "License": "MIT",
+    "Category": "System Information",
+    "EnabledByDefault": true,
+    "Authors": [
+      {
+        "Name": "Dragonk"
+      }
+    ]
+  },
+  "X-Plasma-API-Minimum-Version": "6.0",
+  "X-Plasma-NotificationArea": "true",
+  "X-Plasma-NotificationAreaCategory": "ApplicationStatus"
+}
