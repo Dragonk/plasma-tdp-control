@@ -11,6 +11,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 APPID="org.deck.tdpcontrol"
 PLASMOID_DIR="${HOME}/.local/share/plasma/plasmoids"
 BIN_DIR="${HOME}/.local/bin"
+UNIT_DIR="${HOME}/.config/systemd/user"
 
 has_plasma() {
     command -v plasmashell >/dev/null 2>&1 || [ -d "${HOME}/.config/plasma" ] || [ -d "${PLASMOID_DIR}" ]
@@ -29,46 +30,72 @@ restart_plasma() {
 }
 
 install_files() {
-    echo "1/4 Installing the tdpctl CLI helper to ${BIN_DIR}"
+    echo "1/5 Installing the tdpctl CLI helper to ${BIN_DIR}"
     install -d "${BIN_DIR}"
     install -m 755 "${SRC}/bin/tdpctl" "${BIN_DIR}/tdpctl"
     install -m 755 "${SRC}/bin/tdpctl-root" "${BIN_DIR}/tdpctl-root"
     install -m 755 "${SRC}/bin/tdpctl-vdf" "${BIN_DIR}/tdpctl-vdf"
 
+    echo "2/5 Installing systemd user units (restore before Steam + state saver)"
+    install -d "${UNIT_DIR}" "${UNIT_DIR}/app-steam@autostart.service.d"
+    install -m 644 "${SRC}/systemd/tdpctl-restore.service" "${UNIT_DIR}/tdpctl-restore.service"
+    install -m 644 "${SRC}/systemd/tdpctl-state.service" "${UNIT_DIR}/tdpctl-state.service"
+    install -m 644 "${SRC}/systemd/tdpctl-state.timer" "${UNIT_DIR}/tdpctl-state.timer"
+    install -m 644 "${SRC}/systemd/app-steam@autostart.service.d/tdpctl.conf" \
+        "${UNIT_DIR}/app-steam@autostart.service.d/tdpctl.conf"
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+        systemctl --user enable tdpctl-restore.service >/dev/null 2>&1 || true
+        systemctl --user enable --now tdpctl-state.timer >/dev/null 2>&1 || true
+    fi
+
     if has_plasma; then
-        echo "2/4 Installing the Plasma applet to ${PLASMOID_DIR}/${APPID}"
+        echo "3/5 Installing the Plasma applet to ${PLASMOID_DIR}/${APPID}"
         install -d "${PLASMOID_DIR}"
         rm -rf "${PLASMOID_DIR}/${APPID}"
         cp -a "${SRC}/plasma/${APPID}" "${PLASMOID_DIR}/"
 
-        echo "3/4 Registering the applet in the system tray"
+        echo "4/5 Registering the applet in the system tray"
         "${BIN_DIR}/tdpctl" tray-add || echo "WARN: could not register in the tray; enable TDP Control in tray settings."
 
-        echo "4/4 Restarting Plasma shell"
+        echo "5/5 Restarting Plasma shell"
         restart_plasma
     else
-        echo "2/4 KDE Plasma not detected; skipping the applet"
-        echo "3/4 Skipped"
-        echo "4/4 Skipped"
+        echo "3/5 KDE Plasma not detected; skipping the applet"
+        echo "4/5 Skipped"
+        echo "5/5 Skipped"
     fi
 
     echo
     echo "Done."
     echo "  CLI:    ${BIN_DIR}/tdpctl (json | set-profile | set-tdp | ...)"
     echo "  Applet: ${PLASMOID_DIR}/${APPID}"
+    echo "  State:  ${HOME}/.config/tdpctl/state (restored before Steam starts)"
 }
 
 uninstall_files() {
-    echo "1/4 Removing from the system tray"
+    echo "1/5 Removing from the system tray"
     "${BIN_DIR}/tdpctl" tray-remove 2>/dev/null || true
 
-    echo "2/4 Removing the applet"
+    echo "2/5 Removing the applet"
     rm -rf "${PLASMOID_DIR}/${APPID}"
 
-    echo "3/4 Removing the CLI helper"
+    echo "3/5 Removing the CLI helper"
     rm -f "${BIN_DIR}/tdpctl" "${BIN_DIR}/tdpctl-root" "${BIN_DIR}/tdpctl-vdf"
 
-    echo "4/4 Restarting Plasma shell"
+    echo "4/5 Removing systemd user units"
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user disable --now tdpctl-state.timer >/dev/null 2>&1 || true
+        systemctl --user disable tdpctl-restore.service >/dev/null 2>&1 || true
+    fi
+    rm -f "${UNIT_DIR}/tdpctl-restore.service" "${UNIT_DIR}/tdpctl-state.service" "${UNIT_DIR}/tdpctl-state.timer"
+    rm -f "${UNIT_DIR}/app-steam@autostart.service.d/tdpctl.conf"
+    rmdir "${UNIT_DIR}/app-steam@autostart.service.d" 2>/dev/null || true
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
+
+    echo "5/5 Restarting Plasma shell"
     restart_plasma
 
     echo "Done."

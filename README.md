@@ -83,6 +83,14 @@ applet keeps them aligned:
   which the applet polls and displays; `sync` then pushes it to
   power-profiles-daemon, which actually owns `platform_profile`.
 
+- **Restart persistence**: `tdpctl` saves the desired profile, TDP, GPU
+  clock and charge limit in `~/.config/tdpctl/state` (kept up to date by the
+  applet commands and a small systemd user timer, so changes made in Steam
+  are captured too). At login, a `tdpctl-restore.service` runs before
+  `app-steam@autostart.service`, applies the saved settings to hardware and
+  writes them into Steam's `config.vdf`, so a stale `config.vdf` overwritten
+  by a running Steam client on shutdown cannot revert the user's choices.
+
 If the stored Steam profile differs from the active one, the popup shows a
 `Steam: <profile>` row with a **Sync** button.
 

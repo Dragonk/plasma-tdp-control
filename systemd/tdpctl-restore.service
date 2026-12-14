@@ -1,0 +1,15 @@
+[Unit]
+Description=Restore TDP Control settings before Steam starts
+After=steamos-manager.service graphical-session.target
+Before=xdg-desktop-autostart.target app-steam@autostart.service steam-launcher.service
+Wants=steamos-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%U/bus
+ExecStart=/usr/bin/flock -w 15 %h/.config/tdpctl/state.lock %h/.local/bin/tdpctl restore
+
+[Install]
+WantedBy=graphical-session.target

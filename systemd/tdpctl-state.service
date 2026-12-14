@@ -1,0 +1,9 @@
+[Unit]
+Description=Save TDP Control settings state
+After=steamos-manager.service tdpctl-restore.service
+
+[Service]
+Type=oneshot
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%U/bus
+ExecStart=/usr/bin/flock -w 5 %h/.config/tdpctl/state.lock %h/.local/bin/tdpctl save-state

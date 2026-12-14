@@ -29,12 +29,29 @@ ASUS_DIR="${TDPCTL_ASUS_DIR:-/sys/class/firmware-attributes/asus-armoury/attribu
 APPID="org.deck.tdpcontrol"
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/tdpctl"
+STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/tdpctl"
+STATE_FILE="$STATE_DIR/state"
 
 # Last manual limit, so switching TDP back on restores it
 remember_tdp() { mkdir -p "$CACHE_DIR" 2>/dev/null; echo "$1" > "$CACHE_DIR/last-tdp" 2>/dev/null || true; }
 remembered_tdp() { cat "$CACHE_DIR/last-tdp" 2>/dev/null || true; }
 remember_profile_eval() { mkdir -p "$CACHE_DIR" 2>/dev/null; echo "$1" > "$CACHE_DIR/profile-eval" 2>/dev/null || true; }
 remembered_profile_eval() { cat "$CACHE_DIR/profile-eval" 2>/dev/null || true; }
+
+# Persistent desired settings, independent of Steam's config.vdf (which a
+# running Steam client overwrites on exit with its own in-memory state).
+state_get() { [ -r "$STATE_FILE" ] && sed -n "s/^$1=//p" "$STATE_FILE" | head -1; }
+state_set() { # key value
+    local key="$1" val="$2" tmp
+    [ "$(state_get "$key")" = "$val" ] && return 0
+    mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+    tmp="$(mktemp "${STATE_FILE}.XXXXXX")" || return 0
+    if [ -r "$STATE_FILE" ]; then
+        grep -v "^${key}=" "$STATE_FILE" > "$tmp" 2>/dev/null || true
+    fi
+    printf '%s=%s\n' "$key" "$val" >> "$tmp"
+    mv -f "$tmp" "$STATE_FILE"
+}
 
 bus_args() { case "${1:-user}" in system) echo "--system" ;; *) echo "--user" ;; esac; }
 
@@ -336,6 +353,7 @@ profile_set() { # name
     fi
     steam_sync_gpu >/dev/null 2>&1 || true
     steam_sync_charge >/dev/null 2>&1 || true
+    save_state_runtime >/dev/null 2>&1 || true
     return 0
 }
 
@@ -508,6 +526,131 @@ steam_sync_charge() {
     fi
 }
 
+# Save the live hardware/daemon state to our own state file
+save_state_runtime() {
+    local prof t_enabled t_value t_min t_max t_backend
+    local gpu_bus gpu_level gpu_clock batt_bus batt_limit
+    prof="$(profile_current)"
+    [ -n "$prof" ] || return 0
+    state_set profile "$prof"
+
+    read -r t_enabled t_value t_min t_max t_backend <<<"$(tdp_state)"
+    if [ "$t_backend" != "none" ] && [ "$t_max" -gt 0 ] && [ "$t_value" -lt "$t_max" ]; then
+        state_set tdp_enabled 1
+        state_set tdp_limit "$t_value"
+    else
+        state_set tdp_enabled 0
+    fi
+
+    gpu_bus="$(sm_bus_for "$IF_GPU" || true)"
+    if [ -n "$gpu_bus" ]; then
+        gpu_level="$(sm_str "$gpu_bus" "$IF_GPU" GpuPerformanceLevel)"
+        gpu_clock="$(sm_uint "$gpu_bus" "$IF_GPU" ManualGpuClock)"
+        if [ "$gpu_level" = "manual" ]; then
+            state_set gpu_enabled 1
+            if [ "$gpu_clock" -gt 0 ] 2>/dev/null; then
+                state_set gpu_clock "$gpu_clock"
+            fi
+        else
+            state_set gpu_enabled 0
+        fi
+    fi
+
+    batt_bus="$(sm_bus_for "$IF_BATT" || true)"
+    if [ -n "$batt_bus" ]; then
+        batt_limit="$(sm_uint "$batt_bus" "$IF_BATT" MaxChargeLevel)"
+        if [ "$batt_limit" -gt 0 ] 2>/dev/null; then
+            state_set charge_enabled 1
+            state_set charge_limit "$batt_limit"
+        else
+            state_set charge_enabled 0
+        fi
+    fi
+}
+
+# Restore saved settings at login BEFORE Steam starts, so a stale config.vdf
+# written by a previous Steam exit cannot override the user's last choice.
+cmd_restore() {
+    [ -r "$STATE_FILE" ] || { echo "tdpctl: no saved state"; return 0; }
+    local prof tdp_en tdp_lim gpu_en gpu_clk ch_en ch_lim
+    local i gbus bbus tmax mapped
+    prof="$(state_get profile)"
+    tdp_en="$(state_get tdp_enabled)"
+    tdp_lim="$(state_get tdp_limit)"
+    gpu_en="$(state_get gpu_enabled)"
+    gpu_clk="$(state_get gpu_clock)"
+    ch_en="$(state_get charge_enabled)"
+    ch_lim="$(state_get charge_limit)"
+
+    # Wait for steamos-manager and PPD to become available (up to 20 s)
+    i=0
+    while [ "$i" -lt 40 ] && [ -z "$(profile_bus)" ]; do
+        sleep 0.5; i=$((i + 1))
+    done
+    [ -n "$(profile_bus)" ] || { echo "tdpctl: steamos-manager not ready" >&2; return 1; }
+
+    if [ -n "$prof" ]; then
+        if have powerprofilesctl && powerprofilesctl get >/dev/null 2>&1; then
+            mapped="$prof"
+            case "$prof" in low-power) mapped="power-saver" ;; esac
+            powerprofilesctl set "$mapped" >/dev/null 2>&1 || true
+        fi
+        sm_profile_apply "$prof" >/dev/null 2>&1 || true
+    fi
+
+    if [ "$prof" = "performance" ]; then
+        i=0
+        while [ "$i" -lt 30 ] && ! sm_bus_for "$IF_TDP" >/dev/null; do
+            sleep 0.2; i=$((i + 1))
+        done
+        if [ "$tdp_en" = "1" ] && [ -n "$tdp_lim" ]; then
+            tdp_apply "$tdp_lim" >/dev/null 2>&1 || true
+        else
+            read -r _ _ _ tmax _ <<<"$(tdp_state)"
+            [ "${tmax:-0}" -gt 0 ] && tdp_apply "$tmax" >/dev/null 2>&1 || true
+        fi
+    fi
+
+    gbus="$(sm_bus_for "$IF_GPU" || true)"
+    if [ -n "$gbus" ]; then
+        if [ "$gpu_en" = "1" ]; then
+            busctl $(bus_args "$gbus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" GpuPerformanceLevel s manual >/dev/null 2>&1 || true
+            [ -n "$gpu_clk" ] && busctl $(bus_args "$gbus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" ManualGpuClock u "$gpu_clk" >/dev/null 2>&1 || true
+        elif [ "$gpu_en" = "0" ]; then
+            busctl $(bus_args "$gbus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" GpuPerformanceLevel s auto >/dev/null 2>&1 || true
+        fi
+    fi
+
+    bbus="$(sm_bus_for "$IF_BATT" || true)"
+    if [ -n "$bbus" ]; then
+        if [ "$ch_en" = "1" ] && [ -n "$ch_lim" ]; then
+            busctl $(bus_args "$bbus") set-property "${BUS_NAME}" "${OBJ}" "$IF_BATT" MaxChargeLevel i -- "$ch_lim" >/dev/null 2>&1 || true
+        elif [ "$ch_en" = "0" ]; then
+            busctl $(bus_args "$bbus") set-property "${BUS_NAME}" "${OBJ}" "$IF_BATT" MaxChargeLevel i -- -1 >/dev/null 2>&1 || true
+        fi
+    fi
+
+    # Write Steam's stored copy to match before Steam starts
+    [ -n "$prof" ] && steam_profile_set "$prof" >/dev/null 2>&1 || true
+    if [ "$prof" = "performance" ] && [ "$tdp_en" = "1" ] && [ -n "$tdp_lim" ]; then
+        steam_tdp_set 1 "$tdp_lim" >/dev/null 2>&1 || true
+    else
+        steam_tdp_set 0 >/dev/null 2>&1 || true
+    fi
+    if [ "$gpu_en" = "1" ] && [ -n "$gpu_clk" ]; then
+        steam_vdf set-gpu 1 "$gpu_clk" >/dev/null 2>&1 || true
+    elif [ "$gpu_en" = "0" ]; then
+        steam_vdf set-gpu 0 >/dev/null 2>&1 || true
+    fi
+    if [ "$ch_en" = "1" ] && [ -n "$ch_lim" ]; then
+        steam_vdf set-charge 1 "$ch_lim" >/dev/null 2>&1 || true
+    elif [ "$ch_en" = "0" ]; then
+        steam_vdf set-charge 0 >/dev/null 2>&1 || true
+    fi
+
+    echo "restored profile=${prof:-none} tdp=${tdp_en:-0}/${tdp_lim:-auto} gpu=${gpu_en:-0}/${gpu_clk:-auto} charge=${ch_en:-0}/${ch_lim:-off}"
+}
+
 # One reconciliation pass between the daemons and Steam:
 # - PPD owns platform_profile, so a profile picked in Steam becomes real there
 # - Steam keeps its own copies of profile, TDP, GPU clock and charge limit,
@@ -540,6 +683,7 @@ cmd_sync() {
     fi
 
     extra="$(steam_sync_tdp)$(steam_sync_gpu)$(steam_sync_charge)"
+    save_state_runtime >/dev/null 2>&1 || true
     changed="$(printf '%s' "${changed}${extra}" | sed 's/^ *//; s/ *$//')"
     echo "${changed:-in-sync}"
 }
@@ -690,7 +834,7 @@ case "$cmd" in
     set-tdp)
         read -r _ _ _ t_max _ <<<"$(tdp_state)"
         [ "$1" -lt "$t_max" ] && remember_tdp "$1"
-        if tdp_apply "$1"; then steam_sync_tdp >/dev/null 2>&1 || true; else exit 1; fi ;;
+        if tdp_apply "$1"; then steam_sync_tdp >/dev/null 2>&1 || true; save_state_runtime >/dev/null 2>&1 || true; else exit 1; fi ;;
     enable-tdp)
         read -r _ _ t_min t_max _ <<<"$(tdp_state)"
         watts="${1:-$(remembered_tdp)}"
@@ -701,14 +845,15 @@ case "$cmd" in
         [ "$watts" -ge "$t_max" ] && watts=15
         [ "$watts" -lt "$t_min" ] && watts="$t_min"
         remember_tdp "$watts"
-        if tdp_apply "$watts"; then steam_sync_tdp >/dev/null 2>&1 || true; else exit 1; fi ;;
+        if tdp_apply "$watts"; then steam_sync_tdp >/dev/null 2>&1 || true; save_state_runtime >/dev/null 2>&1 || true; else exit 1; fi ;;
     disable-tdp)
         read -r _ _ _ t_max _ <<<"$(tdp_state)"
-        if tdp_apply "$t_max"; then steam_sync_tdp >/dev/null 2>&1 || true; else exit 1; fi ;;
+        if tdp_apply "$t_max"; then steam_sync_tdp >/dev/null 2>&1 || true; save_state_runtime >/dev/null 2>&1 || true; else exit 1; fi ;;
     set-gpu-level)
         bus="$(sm_bus_for "$IF_GPU")" || { echo "tdpctl: no GPU backend" >&2; exit 1; }
         if busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" GpuPerformanceLevel s "${1:?level required}" >/dev/null; then
             steam_sync_gpu >/dev/null 2>&1 || true
+            save_state_runtime >/dev/null 2>&1 || true
         else
             exit 1
         fi ;;
@@ -716,6 +861,7 @@ case "$cmd" in
         bus="$(sm_bus_for "$IF_GPU")" || { echo "tdpctl: no GPU backend" >&2; exit 1; }
         if busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" ManualGpuClock u "${1:?mhz required}" >/dev/null; then
             steam_sync_gpu >/dev/null 2>&1 || true
+            save_state_runtime >/dev/null 2>&1 || true
         else
             exit 1
         fi ;;
@@ -725,6 +871,7 @@ case "$cmd" in
         # "--" keeps busctl from parsing a negative value as an option
         if busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_BATT" MaxChargeLevel i -- "$value" >/dev/null; then
             steam_sync_charge >/dev/null 2>&1 || true
+            save_state_runtime >/dev/null 2>&1 || true
         else
             exit 1
         fi ;;
@@ -732,9 +879,11 @@ case "$cmd" in
     tray-remove) tray_remove ;;
     tray-cleanup) tray_cleanup ;;
     sync) cmd_sync ;;
+    save-state) save_state_runtime ;;
+    restore) cmd_restore ;;
     steam-get) steam_profile_get ;;
     steam-set) steam_profile_set "${1:?profile name required}" ;;
-    version) echo "tdpctl 1.4" ;;
+    version) echo "tdpctl 1.5" ;;
     *)
         echo "Usage: tdpctl <json|probe|set-profile|set-tdp|enable-tdp|disable-tdp|set-gpu-level|set-gpu-clock|set-charge-limit|tray-add|tray-remove|version>" >&2
         exit 2
