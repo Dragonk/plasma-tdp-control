@@ -15,15 +15,11 @@ kernel 7.3.8-cachyos-deckify.
 - **Three power modes** straight from `steamos-manager`
   (`PerformanceProfile1`): power saver, balanced, performance - the same modes
   the Steam side menu shows.
-- **TDP limit** with a slider, presets and a numeric field. The write path is
-  the one Steam uses, in order of preference:
-  1. `steamos-manager` `TdpLimit1` (same D-Bus mechanism as the Steam QAM),
-  2. `steamos-manager` `RootManager.SetTdpLimit` (the root daemon, when
-     `TdpLimit1` is not exported - e.g. on the Ally X under CachyOS),
-  3. the `asus-armoury` firmware attribute `ppt_pl1_spl` through a small
-     `pkexec` helper (the exact attribute `steamos-manager` is configured to
-     write for the Ally X),
-  4. `amdgpu` hwmon `power1_cap` or `ryzenadj` on other devices.
+- **TDP limit** with a slider, presets and a numeric field, available only
+  while `steamos-manager` exports `TdpLimit1` - exactly like the TDP control in
+  the Steam side menu. On the Ally X that interface is active only in the
+  performance profile (the device config sets `performance_profile =
+  "performance"`), so the TDP section is hidden in the other two profiles.
 - **Manual GPU clock** (`GpuPerformanceLevel1`, 600-2900 MHz on the Ally X).
 - **Battery charge limit** (`BatteryChargeLimit1`).
 
@@ -91,11 +87,15 @@ for every write. All system access lives in `tdpctl`:
 | GPU clock | `steamos-manager` `GpuPerformanceLevel1` |
 | charge limit | `steamos-manager` `BatteryChargeLimit1` |
 
-On the ROG Xbox Ally X under CachyOS, `steamos-manager` does not export
-`TdpLimit1` (the device config only defines a firmware-attribute TDP source),
-so the applet falls through to the root daemon and finally to the
-`ppt_pl1_spl` firmware attribute - the same value the daemon itself writes.
-Writes through `pkexec` show the normal polkit password prompt.
+On the ROG Xbox Ally X the upstream `steamos-manager` config clears
+`TdpLimit1` unless the active `platform_profile` is `performance`, and it only
+re-evaluates that condition when the profile is changed through its own D-Bus
+setter. `tdpctl set-profile` therefore sets the profile in
+power-profiles-daemon (which owns `platform_profile` on KDE) and then in
+`steamos-manager` with the same value, which keeps both providers aligned and
+makes the daemon register or drop `TdpLimit1` exactly as Steam's side menu
+does. `tdpctl sync` repeats that evaluation once after any profile change
+made elsewhere (Steam QAM, PPD applet).
 
 ## License
 

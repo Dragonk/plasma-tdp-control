@@ -33,6 +33,8 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/tdpctl"
 # Last manual limit, so switching TDP back on restores it
 remember_tdp() { mkdir -p "$CACHE_DIR" 2>/dev/null; echo "$1" > "$CACHE_DIR/last-tdp" 2>/dev/null || true; }
 remembered_tdp() { cat "$CACHE_DIR/last-tdp" 2>/dev/null || true; }
+remember_profile_eval() { mkdir -p "$CACHE_DIR" 2>/dev/null; echo "$1" > "$CACHE_DIR/profile-eval" 2>/dev/null || true; }
+remembered_profile_eval() { cat "$CACHE_DIR/profile-eval" 2>/dev/null || true; }
 
 bus_args() { case "${1:-user}" in system) echo "--system" ;; *) echo "--user" ;; esac; }
 
@@ -103,12 +105,23 @@ hwmon_dir() {
 
 uw_to_w() { echo "$(( ${1:-0} / 1000000 ))"; }
 
+# TDP availability follows Steam: it is shown only while steamos-manager
+# exports TdpLimit1. On the Ally X that happens in the performance profile
+# (steamos-manager device config sets performance_profile = "performance").
+# Devices without steamos-manager keep the direct sysfs fallbacks.
+tdp_available() {
+    sm_bus_for "$IF_TDP" >/dev/null && return 0
+    [ -n "$(profile_bus)" ] && return 1
+    [ -r "$ASUS_DIR/current_value" ] || hwmon_dir >/dev/null || have ryzenadj
+}
+
 tdp_read() { # value min max source
     local bus
     if bus="$(sm_bus_for "$IF_TDP")"; then
         echo "$(sm_uint "$bus" "$IF_TDP" TdpLimit) $(sm_uint "$bus" "$IF_TDP" TdpLimitMin) $(sm_uint "$bus" "$IF_TDP" TdpLimitMax) steamos-manager"
         return
     fi
+    [ -n "$(profile_bus)" ] && { echo "0 0 0 none"; return; }
     local v m M h
     if v="$(asus_read)"; then
         echo "$v asus-armoury"
@@ -125,6 +138,10 @@ tdp_read() { # value min max source
 tdp_backend() {
     if sm_bus_for "$IF_TDP" >/dev/null; then
         echo "steamos-manager"
+    elif [ -n "$(profile_bus)" ]; then
+        # steamos-manager is present but does not expose TdpLimit1 in this
+        # profile (Steam hides the TDP control in the same situation).
+        echo "none"
     elif busctl --system introspect "$BUS_NAME" "$OBJ" 2>/dev/null | grep -q 'SetTdpLimit'; then
         echo "steamos-root"
     elif [ -r "$ASUS_DIR/current_value" ]; then
@@ -204,7 +221,11 @@ tdp_apply() { # watts
             fi
             ;;
         *)
-            echo "tdpctl: no TDP backend on this system" >&2
+            if [ -n "$(profile_bus)" ]; then
+                echo "tdpctl: TDP limit is only available in the performance profile (same as Steam)" >&2
+            else
+                echo "tdpctl: no TDP backend on this system" >&2
+            fi
             return 1
             ;;
     esac
@@ -240,28 +261,36 @@ profile_suggested() {
     [ -n "$bus" ] && sm_str "$bus" "$IF_PROFILE" SuggestedDefaultPerformanceProfile
 }
 
-profile_set() { # name
+sm_profile_apply() { # name
     local name="$1" bus
-    # On KDE/Arch images power-profiles-daemon owns platform_profile; writing
-    # steamos-manager directly lands on "custom" and PPD overrides it anyway.
-    # steamos-manager mirrors PPD, so driving PPD keeps both in sync.
+    bus="$(profile_bus)"
+    [ -n "$bus" ] || return 1
+    busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_PROFILE" PerformanceProfile s "$name" >/dev/null 2>&1 || return 1
+    remember_profile_eval "$name"
+}
+
+profile_set() { # name
+    local name="$1" ppd_rc=1 sm_rc=1
+    # power-profiles-daemon owns platform_profile on KDE/Arch and writes both
+    # providers (amd-pmf, asus-wmi); set it first...
     if have powerprofilesctl && powerprofilesctl get >/dev/null 2>&1; then
         local ppd="$name"
         case "$name" in
             low-power) ppd="power-saver" ;;
             power-saver) ppd="power-saver" ;;
         esac
-        if powerprofilesctl set "$ppd" >/dev/null 2>&1; then
-            return 0
-        fi
+        powerprofilesctl set "$ppd" >/dev/null 2>&1 && ppd_rc=0
     fi
-    bus="$(profile_bus)"
-    if [ -n "$bus" ]; then
-        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_PROFILE" PerformanceProfile s "$name" >/dev/null 2>&1
-    else
+    # ...then steamos-manager with the same value. This is what Steam's side
+    # menu does: it keeps platform_profile consistent (no "custom" mismatch
+    # between amd-pmf and asus-wmi) and makes the daemon re-evaluate whether
+    # TdpLimit1 is active in the current profile.
+    sm_profile_apply "$name" && sm_rc=0
+    if [ "$sm_rc" -ne 0 ] && [ "$ppd_rc" -ne 0 ]; then
         echo "tdpctl: no profile backend" >&2
         return 1
     fi
+    return 0
 }
 
 # ---- JSON ------------------------------------------------------------------
@@ -387,6 +416,12 @@ cmd_sync() {
                 powerprofilesctl set "$mapped" >/dev/null 2>&1 && changed="${changed} ppd=${mapped}"
             fi
         fi
+    fi
+
+    # A profile changed outside the applet (Steam QAM, PPD, tray applet) may
+    # not have made steamos-manager re-evaluate TdpLimit1 yet.
+    if [ -n "$(profile_bus)" ] && [ "$(remembered_profile_eval)" != "$sm" ]; then
+        sm_profile_apply "$sm" && changed="${changed} sm-eval=${sm}"
     fi
 
     steam="$(steam_profile_get)"
@@ -575,7 +610,7 @@ case "$cmd" in
     sync) cmd_sync ;;
     steam-get) steam_profile_get ;;
     steam-set) steam_profile_set "${1:?profile name required}" ;;
-    version) echo "tdpctl 1.0" ;;
+    version) echo "tdpctl 1.2" ;;
     *)
         echo "Usage: tdpctl <json|probe|set-profile|set-tdp|enable-tdp|disable-tdp|set-gpu-level|set-gpu-clock|set-charge-limit|tray-add|tray-remove|version>" >&2
         exit 2

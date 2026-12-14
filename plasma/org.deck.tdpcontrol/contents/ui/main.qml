@@ -26,6 +26,7 @@ PlasmoidItem {
     property bool available: false
     property bool busy: false
     property string statusText: ""
+    property string lastSeenProfile: ""
 
     readonly property var profiles: state.profiles || []
     readonly property string profile: state.profile || ""
@@ -72,6 +73,12 @@ PlasmoidItem {
         root.state = j;
         root.available = true;
         root.statusText = "";
+        if (j.profile && j.profile !== root.lastSeenProfile) {
+            var first = root.lastSeenProfile === "";
+            root.lastSeenProfile = j.profile;
+            if (!first)
+                resync.restart();
+        }
     }
 
     P5Support.DataSource {
@@ -171,7 +178,7 @@ PlasmoidItem {
         interval: 30000
         repeat: true
         running: true
-        triggeredOnStart: true
+        triggeredOnStart: false
         onTriggered: root.syncNow()
     }
 
