@@ -7,7 +7,7 @@
     "Description": "Performance profile, TDP limit and GPU clock for SteamOS handhelds",
     "Description[pl]": "Profil wydajnosci, limit TDP i taktowanie GPU dla handheldow SteamOS",
     "Icon": "speedometer",
-    "Version": "1.1",
+    "Version": "1.1.1",
     "License": "MIT",
     "Category": "System Information",
     "EnabledByDefault": true,

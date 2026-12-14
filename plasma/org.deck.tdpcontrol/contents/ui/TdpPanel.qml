@@ -50,16 +50,16 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Kirigami.Units.smallSpacing
         visible: applet.state.steamProfile !== undefined &&
-                 applet.state.steamProfile !== "" &&
-                 applet.state.steamProfile !== applet.profile
+                 applet.state.steamProfile !== ""
 
         QQC2.Label {
             Layout.fillWidth: true
-            text: applet.t("Steam: %1", "Steam: %1").replace("%1", applet.profileName(applet.state.steamProfile))
+            text: applet.t("Profil Steam: %1", "Steam profile: %1").replace("%1", applet.profileName(applet.state.steamProfile))
             opacity: 0.75
             font.pointSize: Kirigami.Theme.smallFont.pointSize
         }
         QQC2.Button {
+            visible: applet.state.steamProfile !== applet.profile
             text: applet.t("Synchronizuj", "Sync")
             flat: true
             onClicked: applet.syncNow()

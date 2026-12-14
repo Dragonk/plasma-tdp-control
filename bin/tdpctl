@@ -541,14 +541,18 @@ case "$cmd" in
         ;;
     set-profile) profile_set "${1:?profile name required}" ;;
     set-tdp)
-        remember_tdp "${1:?watts required}"
+        read -r _ _ _ t_max _ <<<"$(tdp_state)"
+        [ "$1" -lt "$t_max" ] && remember_tdp "$1"
         tdp_apply "$1" ;;
     enable-tdp)
         read -r _ _ t_min t_max _ <<<"$(tdp_state)"
         watts="${1:-$(remembered_tdp)}"
         [ -n "$watts" ] || watts=15
-        [ "$watts" -lt "$t_min" ] && watts="$t_min"
         [ "$watts" -gt "$t_max" ] && watts="$t_max"
+        [ "$watts" -lt "$t_min" ] && watts="$t_min"
+        # "enabling" into the maximum would just mean automatic again
+        [ "$watts" -ge "$t_max" ] && watts=15
+        [ "$watts" -lt "$t_min" ] && watts="$t_min"
         remember_tdp "$watts"
         tdp_apply "$watts" ;;
     disable-tdp)
@@ -563,7 +567,8 @@ case "$cmd" in
     set-charge-limit)
         bus="$(sm_bus_for "$IF_BATT")" || { echo "tdpctl: no battery backend" >&2; exit 1; }
         if [ "${1:-off}" = off ]; then value=-1; else value="${1:?percent required}"; fi
-        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_BATT" MaxChargeLevel i "$value" >/dev/null ;;
+        # "--" keeps busctl from parsing a negative value as an option
+        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_BATT" MaxChargeLevel i -- "$value" >/dev/null ;;
     tray-add) tray_add ;;
     tray-remove) tray_remove ;;
     tray-cleanup) tray_cleanup ;;
