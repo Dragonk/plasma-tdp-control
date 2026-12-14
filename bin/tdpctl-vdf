@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Edit the SteamOS profile/TDP blocks in Steam's config.vdf.
+
+Used by tdpctl so settings changed outside Steam (KDE applet, CLI) reach
+Gaming Mode, and so Steam's own (TDPLimitEnabled/TDPLimit) settings are kept
+in sync with the real hardware state.
+"""
+import os
+import re
+import shutil
+import sys
+import tempfile
+
+DEFAULT_KEY = "121675982"
+
+
+def config_path():
+    return os.environ.get("TDPCTL_STEAM_CONFIG") or os.path.expanduser(
+        "~/.local/share/Steam/config/config.vdf"
+    )
+
+
+def read_lines(path):
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+        return f.read().splitlines(keepends=True)
+
+
+def write_lines(path, lines):
+    directory = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tdpctl-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.writelines(lines)
+        try:
+            os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+        except OSError:
+            pass
+        try:
+            shutil.copy2(path, path + ".tdpctl.bak")
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def clean(line):
+    return line.rstrip("\r\n")
+
+
+def find_block(lines, start, end, key):
+    """Return (header_idx, open_idx, close_idx) for a `"key" { ... }` block."""
+    header = re.compile(r'^\s*"' + re.escape(key) + r'"\s*$')
+    for i in range(start, end):
+        if not header.match(clean(lines[i])):
+            continue
+        j = i + 1
+        while j < end and clean(lines[j]).strip() == "":
+            j += 1
+        if j >= end or clean(lines[j]).strip() != "{":
+            continue
+        depth = 0
+        for k in range(j, end):
+            text = clean(lines[k]).strip()
+            depth += text.count("{") - text.count("}")
+            if depth == 0:
+                return (i, j, k)
+    return None
+
+
+def steam_block(lines):
+    return find_block(lines, 0, len(lines), "SteamOS")
+
+
+def find_entry(lines, open_idx, close_idx):
+    entry = re.compile(r'^(\s*)"([^"]+)"(\s*)"([^"]*)"(\s*)$')
+    for i in range(open_idx + 1, close_idx):
+        m = entry.match(clean(lines[i]))
+        if m:
+            return i, m
+    return None, None
+
+
+def get_inner_key(lines, steam):
+    _, s_open, s_close = steam
+    for name in ("PerformanceProfile", "TDPLimitEnabled", "TDPLimit"):
+        block = find_block(lines, s_open + 1, s_close, name)
+        if block:
+            idx, m = find_entry(lines, block[1], block[2])
+            if m:
+                return m.group(2)
+    return DEFAULT_KEY
+
+
+def get_block_value(lines, steam, name):
+    _, s_open, s_close = steam
+    block = find_block(lines, s_open + 1, s_close, name)
+    if not block:
+        return None
+    idx, m = find_entry(lines, block[1], block[2])
+    return m.group(4) if m else None
+
+
+def set_block_value(lines, name, value):
+    steam = steam_block(lines)
+    if not steam:
+        return False
+    s_header, s_open, s_close = steam
+    inner_key = get_inner_key(lines, steam)
+    block = find_block(lines, s_open + 1, s_close, name)
+    if block:
+        b_header, b_open, b_close = block
+        idx, m = find_entry(lines, b_open, b_close)
+        if not idx:
+            return False
+        line = lines[idx]
+        ending = "\r\n" if line.endswith("\r\n") else "\n"
+        lines[idx] = (
+            f'{m.group(1)}"{inner_key}"{m.group(3)}"{value}"{m.group(5)}{ending}'
+        )
+        return True
+
+    # Create the block inside SteamOS, before its closing brace.
+    child_indent = "\t\t"
+    for i in range(s_open + 1, s_close):
+        stripped = clean(lines[i])
+        if stripped.strip():
+            child_indent = re.match(r"^\s*", stripped).group(0)
+            break
+    inner_indent = child_indent + "\t"
+    ending = "\r\n" if lines[s_close].endswith("\r\n") else "\n"
+    new_lines = [
+        f'{child_indent}"{name}"{ending}',
+        f"{child_indent}{{{ending}",
+        f'{inner_indent}"{inner_key}"\t\t"{value}"{ending}',
+        f"{child_indent}}}{ending}",
+    ]
+    lines[s_close:s_close] = new_lines
+    return True
+
+
+def remove_block(lines, name):
+    steam = steam_block(lines)
+    if not steam:
+        return True
+    _, s_open, s_close = steam
+    block = find_block(lines, s_open + 1, s_close, name)
+    if not block:
+        return True
+    b_header, _, b_close = block
+    del lines[b_header : b_close + 1]
+    return True
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(
+            "Usage: tdpctl-vdf <get-profile|set-profile|get-key|get-tdp|set-tdp> [args]",
+            file=sys.stderr,
+        )
+        return 2
+    cmd = sys.argv[1]
+    path = config_path()
+    if not os.path.isfile(path):
+        if cmd.startswith("get-"):
+            print("")
+            return 0
+        print(f"tdpctl-vdf: Steam config not found: {path}", file=sys.stderr)
+        return 1
+    lines = read_lines(path)
+    steam = steam_block(lines)
+
+    if cmd == "get-profile":
+        print(get_block_value(lines, steam, "PerformanceProfile") or "" if steam else "")
+        return 0
+    if cmd == "get-key":
+        print(get_inner_key(lines, steam) if steam else DEFAULT_KEY)
+        return 0
+    if cmd == "get-tdp":
+        if not steam:
+            print("0 ")
+            return 0
+        enabled = get_block_value(lines, steam, "TDPLimitEnabled") or "0"
+        limit = get_block_value(lines, steam, "TDPLimit") or ""
+        print(f"{enabled} {limit}".rstrip())
+        return 0
+    if cmd == "set-profile":
+        if len(sys.argv) < 3:
+            return 2
+        if not set_block_value(lines, "PerformanceProfile", sys.argv[2]):
+            print("tdpctl-vdf: no SteamOS section", file=sys.stderr)
+            return 1
+        write_lines(path, lines)
+        return 0
+    if cmd == "set-tdp":
+        if len(sys.argv) < 3:
+            return 2
+        enabled = sys.argv[2]
+        if enabled == "1":
+            if len(sys.argv) < 4:
+                return 2
+            if not set_block_value(lines, "TDPLimitEnabled", "1"):
+                return 1
+            if not set_block_value(lines, "TDPLimit", sys.argv[3]):
+                return 1
+        else:
+            remove_block(lines, "TDPLimit")
+            remove_block(lines, "TDPLimitEnabled")
+        write_lines(path, lines)
+        return 0
+    print(f"tdpctl-vdf: unknown command: {cmd}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

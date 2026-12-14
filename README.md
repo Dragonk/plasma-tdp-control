@@ -63,9 +63,16 @@ tdpctl tray-add             # register the applet in the system tray
 The Steam side menu and the KDE applet write to different layers, so the
 applet keeps them aligned:
 
-- **KDE → Steam**: after a profile change (and every 30 s) `tdpctl sync`
+- **KDE → Steam**: after a profile or TDP change (and every 30 s) `tdpctl`
   writes the active profile into Steam's `config.vdf`
-  (`SteamOS/PerformanceProfile`), so Gaming Mode shows the same mode.
+  (`SteamOS/PerformanceProfile`) and the manual TDP state into
+  `SteamOS/TDPLimitEnabled` / `SteamOS/TDPLimit` (`Enabled=1` + watts for a
+  manual limit below the maximum; blocks removed for automatic TDP), so
+  Gaming Mode reads and applies the same settings.
+- **Leaving Performance**: like Steam, choosing Balanced or Power Saver
+  first restores the hardware TDP limit to the profile maximum and clears
+  Steam's stored manual TDP keys; the applet then hides the TDP section
+  until Performance is selected again.
 - **Steam → KDE**: the Steam QAM writes the profile to `steamos-manager`,
   which the applet polls and displays; `sync` then pushes it to
   power-profiles-daemon, which actually owns `platform_profile`.

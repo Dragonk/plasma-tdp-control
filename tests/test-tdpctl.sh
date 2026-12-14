@@ -77,6 +77,19 @@ check "steam set" performance "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl s
 check "steam set keeps key" '1' "$(grep -c '"121675982".*"performance"' "$steam_cfg")"
 check "steam backup" 1 "$([ -f "$steam_cfg.tdpctl.bak" ] && echo 1 || echo 0)"
 
+# Steam config.vdf TDP keys: enable, update, clear
+TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf set-tdp 1 20
+check "vdf tdp get" "1 20" "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf get-tdp)"
+check "vdf tdp enabled block" 1 "$(grep -c '"TDPLimitEnabled"' "$steam_cfg")"
+check "vdf tdp value block" 1 "$(grep -c '"121675982".*"20"' "$steam_cfg")"
+TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf set-tdp 1 30
+check "vdf tdp update" "1 30" "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf get-tdp)"
+TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf set-tdp 0
+check "vdf tdp cleared" "0" "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf get-tdp)"
+check "vdf tdp blocks removed" 0 "$(grep -c 'TDPLimit' "$steam_cfg")"
+check "vdf profile kept" performance "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl steam-get)"
+check "vdf braces balanced" "$(grep -c '{' "$steam_cfg")" "$(grep -c '}' "$steam_cfg")"
+
 echo
 echo "${pass} passed, ${fail} failed"
 [ "$fail" -eq 0 ]

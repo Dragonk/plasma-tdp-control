@@ -33,6 +33,7 @@ install_files() {
     install -d "${BIN_DIR}"
     install -m 755 "${SRC}/bin/tdpctl" "${BIN_DIR}/tdpctl"
     install -m 755 "${SRC}/bin/tdpctl-root" "${BIN_DIR}/tdpctl-root"
+    install -m 755 "${SRC}/bin/tdpctl-vdf" "${BIN_DIR}/tdpctl-vdf"
 
     if has_plasma; then
         echo "2/4 Installing the Plasma applet to ${PLASMOID_DIR}/${APPID}"
@@ -65,7 +66,7 @@ uninstall_files() {
     rm -rf "${PLASMOID_DIR}/${APPID}"
 
     echo "3/4 Removing the CLI helper"
-    rm -f "${BIN_DIR}/tdpctl" "${BIN_DIR}/tdpctl-root"
+    rm -f "${BIN_DIR}/tdpctl" "${BIN_DIR}/tdpctl-root" "${BIN_DIR}/tdpctl-vdf"
 
     echo "4/4 Restarting Plasma shell"
     restart_plasma
