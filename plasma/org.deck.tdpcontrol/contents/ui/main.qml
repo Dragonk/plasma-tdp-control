@@ -116,8 +116,6 @@ PlasmoidItem {
     }
 
     function setProfile(id) {
-        if (id === root.profile)
-            return;
         root.run("set-profile " + id);
     }
 

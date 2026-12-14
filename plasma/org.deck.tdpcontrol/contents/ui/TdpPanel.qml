@@ -45,6 +45,29 @@ ColumnLayout {
         }
     }
 
+    // Warn when the performance mode cannot deliver because TDP is capped
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+        visible: applet.profile === "performance" &&
+                 applet.tdp.available === true &&
+                 applet.tdp.enabled === true &&
+                 applet.tdp.value < applet.tdp.max
+
+        QQC2.Label {
+            Layout.fillWidth: true
+            text: applet.t("Moc ograniczona limitem TDP: %1 W", "Power capped by the TDP limit: %1 W").replace("%1", applet.tdp.value)
+            wrapMode: Text.WordWrap
+            opacity: 0.75
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+        }
+        QQC2.Button {
+            text: applet.t("Maksimum", "Max")
+            flat: true
+            onClicked: applet.setTdp(applet.tdp.max)
+        }
+    }
+
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: 1

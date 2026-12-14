@@ -68,7 +68,7 @@ for every write. All system access lives in `tdpctl`:
 
 | Feature | Backend, in order of preference |
 |---|---|
-| profiles | `steamos-manager` `PerformanceProfile1` → `power-profiles-daemon` |
+| profiles | `power-profiles-daemon` (when running) → `steamos-manager` `PerformanceProfile1` |
 | TDP read | `steamos-manager` `TdpLimit1` → `asus-armoury` `ppt_pl1_spl` → `amdgpu` hwmon |
 | TDP write | `steamos-manager` `TdpLimit1` → `steamos-manager` `RootManager.SetTdpLimit` → `asus-armoury` (pkexec) → `amdgpu` hwmon / `ryzenadj` |
 | GPU clock | `steamos-manager` `GpuPerformanceLevel1` |

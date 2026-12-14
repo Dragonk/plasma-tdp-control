@@ -242,11 +242,22 @@ profile_suggested() {
 
 profile_set() { # name
     local name="$1" bus
+    # On KDE/Arch images power-profiles-daemon owns platform_profile; writing
+    # steamos-manager directly lands on "custom" and PPD overrides it anyway.
+    # steamos-manager mirrors PPD, so driving PPD keeps both in sync.
+    if have powerprofilesctl && powerprofilesctl get >/dev/null 2>&1; then
+        local ppd="$name"
+        case "$name" in
+            low-power) ppd="power-saver" ;;
+            power-saver) ppd="power-saver" ;;
+        esac
+        if powerprofilesctl set "$ppd" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
     bus="$(profile_bus)"
     if [ -n "$bus" ]; then
         busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_PROFILE" PerformanceProfile s "$name" >/dev/null 2>&1
-    elif have powerprofilesctl; then
-        powerprofilesctl set "$name" >/dev/null 2>&1
     else
         echo "tdpctl: no profile backend" >&2
         return 1
