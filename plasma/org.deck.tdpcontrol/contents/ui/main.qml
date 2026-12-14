@@ -117,6 +117,11 @@ PlasmoidItem {
 
     function setProfile(id) {
         root.run("set-profile " + id);
+        resync.restart();
+    }
+
+    function syncNow() {
+        root.run("sync");
     }
 
     function setTdp(watts) {
@@ -158,6 +163,24 @@ PlasmoidItem {
         interval: 4000
         repeat: false
         onTriggered: root.busy = false
+    }
+
+    // Keep Steam's stored profile and the PPD/steamos-manager state aligned
+    Timer {
+        id: syncTimer
+        interval: 30000
+        repeat: true
+        running: true
+        triggeredOnStart: true
+        onTriggered: root.syncNow()
+    }
+
+    // After a profile change, sync once the write has settled
+    Timer {
+        id: resync
+        interval: 2000
+        repeat: false
+        onTriggered: root.syncNow()
     }
 
     compactRepresentation: MouseArea {

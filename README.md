@@ -57,8 +57,25 @@ tdpctl disable-tdp
 tdpctl set-gpu-level manual
 tdpctl set-gpu-clock 1800
 tdpctl set-charge-limit 80   # or: off
+tdpctl sync                 # align PPD, steamos-manager and Steam's stored profile
+tdpctl steam-get            # profile Steam keeps for Gaming Mode
 tdpctl tray-add             # register the applet in the system tray
 ```
+
+## Two-way profile sync
+
+The Steam side menu and the KDE applet write to different layers, so the
+applet keeps them aligned:
+
+- **KDE → Steam**: after a profile change (and every 30 s) `tdpctl sync`
+  writes the active profile into Steam's `config.vdf`
+  (`SteamOS/PerformanceProfile`), so Gaming Mode shows the same mode.
+- **Steam → KDE**: the Steam QAM writes the profile to `steamos-manager`,
+  which the applet polls and displays; `sync` then pushes it to
+  power-profiles-daemon, which actually owns `platform_profile`.
+
+If the stored Steam profile differs from the active one, the popup shows a
+`Steam: <profile>` row with a **Sync** button.
 
 ## How it works
 

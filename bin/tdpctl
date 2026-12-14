@@ -320,11 +320,81 @@ json_state() {
         "$(printf '%s' "$gpu_levels" | sed 's/[^,]*/"&"/g; s/""//g')" \
         "$(json_str "$gpu_level")" "$gpu_manual" \
         "$(json_int "$gpu_clock")" "$(json_int "$gpu_cmin")" "$(json_int "$gpu_cmax")"
-    printf '"battery":{"available":%s,"limit":%s,"min":%s}' \
+    printf '"battery":{"available":%s,"limit":%s,"min":%s},' \
         "$([ -n "$batt_bus" ] && echo true || echo false)" \
         "$(json_int "$batt_limit")" "$(json_int "$batt_min")"
+    printf '"steamProfile":%s' "$(json_str "$(steam_profile_get)")"
     printf '}'
     echo
+}
+
+# ---- Steam stored profile ---------------------------------------------------
+STEAM_CONFIG="${TDPCTL_STEAM_CONFIG:-${HOME}/.local/share/Steam/config/config.vdf}"
+
+steam_config() { [ -r "$STEAM_CONFIG" ] && echo "$STEAM_CONFIG"; }
+
+# Global SteamOS performance profile Steam keeps in config.vdf
+steam_profile_get() {
+    local cfg
+    cfg="$(steam_config)" || return 0
+    awk '
+        /"PerformanceProfile"/ { inpp = 1; next }
+        inpp && /^[ \t]*"[^"]+"[ \t]+"[^"]+"/ {
+            n = split($0, parts, "\"")
+            if (n >= 4) { print parts[4]; exit }
+        }
+        inpp && /^[ \t]*}$/ { inpp = 0 }
+    ' "$cfg"
+}
+
+steam_profile_set() { # profile
+    local profile="$1" cfg tmp
+    cfg="$(steam_config)" || { echo "tdpctl: Steam config not found" >&2; return 1; }
+    [ "$(steam_profile_get)" = "$profile" ] && return 0
+    tmp="$(mktemp)"
+    awk -v profile="$profile" '
+        /"PerformanceProfile"/ { inpp = 1; print; next }
+        inpp && !done && /^[ \t]*"[^"]+"[ \t]+"[^"]+"/ {
+            n = split($0, parts, "\"")
+            if (n >= 4) {
+                parts[4] = profile
+                out = parts[1]
+                for (i = 2; i <= n; i++) out = out "\"" parts[i]
+                print out
+                done = 1
+                next
+            }
+        }
+        inpp && /^[ \t]*}$/ { inpp = 0 }
+        { print }
+    ' "$cfg" > "$tmp" && cp -f "$cfg" "${cfg}.tdpctl.bak" && mv "$tmp" "$cfg"
+}
+
+# One reconciliation pass between the daemons and Steam:
+# - PPD owns platform_profile, so a profile picked in Steam becomes real there
+# - Steam keeps its own copy, so a profile picked in KDE reaches Gaming Mode
+cmd_sync() {
+    local sm ppd mapped steam changed=""
+    sm="$(profile_current)"
+    [ -n "$sm" ] || { echo "tdpctl: no profile backend" >&2; return 1; }
+
+    if have powerprofilesctl; then
+        ppd="$(powerprofilesctl get 2>/dev/null || true)"
+        if [ -n "$ppd" ]; then
+            mapped="$sm"
+            case "$sm" in low-power) mapped="power-saver" ;; esac
+            if [ "$ppd" != "$mapped" ]; then
+                powerprofilesctl set "$mapped" >/dev/null 2>&1 && changed="${changed} ppd=${mapped}"
+            fi
+        fi
+    fi
+
+    steam="$(steam_profile_get)"
+    if [ -n "$steam" ] && [ "$steam" != "$sm" ]; then
+        steam_profile_set "$sm" && changed="${changed} steam=${sm}"
+    fi
+
+    echo "${changed:-in-sync}"
 }
 
 # ---- tray integration ------------------------------------------------------
@@ -497,6 +567,9 @@ case "$cmd" in
     tray-add) tray_add ;;
     tray-remove) tray_remove ;;
     tray-cleanup) tray_cleanup ;;
+    sync) cmd_sync ;;
+    steam-get) steam_profile_get ;;
+    steam-set) steam_profile_set "${1:?profile name required}" ;;
     version) echo "tdpctl 1.0" ;;
     *)
         echo "Usage: tdpctl <json|probe|set-profile|set-tdp|enable-tdp|disable-tdp|set-gpu-level|set-gpu-clock|set-charge-limit|tray-add|tray-remove|version>" >&2

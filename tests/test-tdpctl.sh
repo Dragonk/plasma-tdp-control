@@ -48,6 +48,35 @@ fi
 ./bin/tdpctl no-such-command >/dev/null 2>&1
 check "unknown command exit" 2 "$?"
 
+# Steam config.vdf profile round-trip
+steam_cfg="$mock/config.vdf"
+cat > "$steam_cfg" <<'EOF'
+"InstallConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"SteamOS"
+				{
+					"PerformanceProfile"
+					{
+						"121675982"		"balanced"
+					}
+				}
+			}
+		}
+	}
+}
+EOF
+check "steam get" balanced "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl steam-get)"
+TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl steam-set performance
+check "steam set" performance "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl steam-get)"
+check "steam set keeps key" '1' "$(grep -c '"121675982".*"performance"' "$steam_cfg")"
+check "steam backup" 1 "$([ -f "$steam_cfg.tdpctl.bak" ] && echo 1 || echo 0)"
+
 echo
 echo "${pass} passed, ${fail} failed"
 [ "$fail" -eq 0 ]

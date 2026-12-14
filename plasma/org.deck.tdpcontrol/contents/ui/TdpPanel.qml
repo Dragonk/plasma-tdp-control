@@ -45,6 +45,27 @@ ColumnLayout {
         }
     }
 
+    // Steam keeps its own copy of the profile for Gaming Mode
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+        visible: applet.state.steamProfile !== undefined &&
+                 applet.state.steamProfile !== "" &&
+                 applet.state.steamProfile !== applet.profile
+
+        QQC2.Label {
+            Layout.fillWidth: true
+            text: applet.t("Steam: %1", "Steam: %1").replace("%1", applet.profileName(applet.state.steamProfile))
+            opacity: 0.75
+            font.pointSize: Kirigami.Theme.smallFont.pointSize
+        }
+        QQC2.Button {
+            text: applet.t("Synchronizuj", "Sync")
+            flat: true
+            onClicked: applet.syncNow()
+        }
+    }
+
     // Warn when the performance mode cannot deliver because TDP is capped
     RowLayout {
         Layout.fillWidth: true
