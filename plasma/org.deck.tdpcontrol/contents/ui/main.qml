@@ -27,6 +27,7 @@ PlasmoidItem {
     property bool busy: false
     property string statusText: ""
     property string lastSeenProfile: ""
+    property string lastJson: ""
 
     readonly property var profiles: state.profiles || []
     readonly property string profile: state.profile || ""
@@ -96,8 +97,14 @@ PlasmoidItem {
             }
             var out = (data["stdout"] || "").trim();
             var code = data["exit code"];
+            if (out === root.lastJson && root.available) {
+                root.busy = false;
+                exec.disconnectSource(sourceName);
+                return;
+            }
             try {
                 var j = JSON.parse(out);
+                root.lastJson = out;
                 root.applyState(j);
             } catch (e) {
                 root.busy = false;

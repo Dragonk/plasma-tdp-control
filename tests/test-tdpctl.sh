@@ -90,6 +90,24 @@ check "vdf tdp blocks removed" 0 "$(grep -c 'TDPLimit' "$steam_cfg")"
 check "vdf profile kept" performance "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl steam-get)"
 check "vdf braces balanced" "$(grep -c '{' "$steam_cfg")" "$(grep -c '}' "$steam_cfg")"
 
+# GPU clock keys
+TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf set-gpu 1 1300
+check "vdf gpu get" "1 1300" "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf get-gpu)"
+check "vdf gpu enabled block" 1 "$(grep -c 'ManualGPUClockEnabled' "$steam_cfg")"
+check "vdf gpu hz block" 1 "$(grep -c 'ManualGPUClockHz' "$steam_cfg")"
+TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf set-gpu 0
+check "vdf gpu disabled" "0 1300" "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf get-gpu)"
+
+# Charge limit keys (flat under SteamOS)
+TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf set-charge 1 45
+check "vdf charge get" "1 45" "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf get-charge)"
+check "vdf charge enabled flat" 1 "$(grep -c '"ChargeLimitEnabled".*"1"$' "$steam_cfg")"
+check "vdf charge value flat" 1 "$(grep -c '"ChargeLimit".*"45"$' "$steam_cfg")"
+TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf set-charge 0
+check "vdf charge cleared" "0" "$(TDPCTL_STEAM_CONFIG="$steam_cfg" ./bin/tdpctl-vdf get-charge)"
+check "vdf charge lines removed" 0 "$(grep -c 'ChargeLimit' "$steam_cfg")"
+check "vdf braces still balanced" "$(grep -c '{' "$steam_cfg")" "$(grep -c '}' "$steam_cfg")"
+
 echo
 echo "${pass} passed, ${fail} failed"
 [ "$fail" -eq 0 ]

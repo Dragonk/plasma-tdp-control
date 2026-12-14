@@ -20,7 +20,11 @@ kernel 7.3.8-cachyos-deckify.
   the Steam side menu. On the Ally X that interface is active only in the
   performance profile (the device config sets `performance_profile =
   "performance"`), so the TDP section is hidden in the other two profiles.
-- **Manual GPU clock** (`GpuPerformanceLevel1`, 600-2900 MHz on the Ally X).
+- **Manual GPU clock** (`GpuPerformanceLevel1`, available in every profile
+  like in Steam). The slider range is read from the amdgpu `OD_RANGE` table
+  (`pp_od_clk_voltage`, 600-2900 MHz on the Ally X), so it stays stable after
+  setting a clock (steamos-manager's own min/max collapse to the applied
+  clock), with 100 MHz steps like Steam.
 - **Battery charge limit** (`BatteryChargeLimit1`).
 
 Every backend is optional and auto-detected: sections that the device does not
@@ -67,8 +71,10 @@ applet keeps them aligned:
   writes the active profile into Steam's `config.vdf`
   (`SteamOS/PerformanceProfile`) and the manual TDP state into
   `SteamOS/TDPLimitEnabled` / `SteamOS/TDPLimit` (`Enabled=1` + watts for a
-  manual limit below the maximum; blocks removed for automatic TDP), so
-  Gaming Mode reads and applies the same settings.
+  manual limit below the maximum; blocks removed for automatic TDP), the
+  manual GPU clock into `ManualGPUClockEnabled` / `ManualGPUClockHz`, and the
+  charge limit into `ChargeLimitEnabled` / `ChargeLimit`, so Gaming Mode reads
+  and applies the same settings.
 - **Leaving Performance**: like Steam, choosing Balanced or Power Saver
   first restores the hardware TDP limit to the profile maximum and clears
   Steam's stored manual TDP keys; the applet then hides the TDP section

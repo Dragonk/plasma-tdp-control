@@ -7,8 +7,38 @@ ColumnLayout {
     id: panel
     property var applet
 
+    // Latched GPU slider range/value so periodic polling never moves the
+    // range or the knob under the user's finger.
+    property int gpuMin: 0
+    property int gpuMax: 0
+    property bool gpuDirty: false
+
     spacing: Kirigami.Units.smallSpacing
-    Component.onCompleted: console.log("TDP Control panel loaded")
+
+    function syncGpu(force) {
+        var g = applet.gpu || ({});
+        if (!g.available)
+            return;
+        var mn = Number(g.clockMin || 0);
+        var mx = Number(g.clockMax || 0);
+        if (!gpuSlider.pressed && !panel.gpuDirty) {
+            if (mx > 0 && (force || panel.gpuMax <= 0 || mx > mn)) {
+                panel.gpuMin = mn;
+                panel.gpuMax = mx;
+            }
+            gpuSlider.value = g.manual === true && g.clock > 0 ? g.clock : panel.gpuMin;
+        }
+    }
+
+    Component.onCompleted: {
+        console.log("TDP Control panel loaded");
+        syncGpu(true);
+    }
+
+    Connections {
+        target: applet
+        function onStateChanged() { panel.syncGpu(false); }
+    }
 
     // Header
     RowLayout {
@@ -218,22 +248,35 @@ ColumnLayout {
             id: gpuSlider
             Layout.fillWidth: true
             enabled: applet.gpu.manual === true
-            from: applet.gpu.clockMin || 0
-            to: applet.gpu.clockMax || 0
-            stepSize: 50
+            from: panel.gpuMin
+            to: panel.gpuMax
+            stepSize: 100
             snapMode: QQC2.Slider.SnapAlways
-            onMoved: gpuApply.restart()
-            onPressedChanged: if (!pressed) applet.setGpuClock(value)
+            onMoved: {
+                panel.gpuDirty = true;
+                gpuApply.restart();
+                gpuDirtyTimer.restart();
+            }
+            onPressedChanged: {
+                if (pressed) {
+                    panel.gpuDirty = true;
+                } else if (panel.gpuMax > panel.gpuMin) {
+                    panel.gpuDirty = true;
+                    applet.setGpuClock(value);
+                    gpuDirtyTimer.restart();
+                }
+            }
             Timer {
                 id: gpuApply
                 interval: 250
                 onTriggered: if (!gpuSlider.pressed) applet.setGpuClock(gpuSlider.value)
             }
-            Connections {
-                target: applet
-                function onStateChanged() {
-                    if (!gpuSlider.pressed)
-                        gpuSlider.value = applet.gpu.manual === true && applet.gpu.clock > 0 ? applet.gpu.clock : gpuSlider.from;
+            Timer {
+                id: gpuDirtyTimer
+                interval: 2000
+                onTriggered: {
+                    panel.gpuDirty = false;
+                    panel.syncGpu(false);
                 }
             }
         }

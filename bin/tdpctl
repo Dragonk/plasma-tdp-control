@@ -105,6 +105,24 @@ hwmon_dir() {
 
 uw_to_w() { echo "$(( ${1:-0} / 1000000 ))"; }
 
+# True GPU clock range from the amdgpu OD_RANGE table. steamos-manager derives
+# its range from pp_dpm_sclk, which collapses to the applied clock after a
+# manual clock is set; reading OD_RANGE keeps the slider range stable.
+gpu_hw_range() {
+    local f
+    for f in /sys/class/drm/card*/device/pp_od_clk_voltage; do
+        [ -r "$f" ] || continue
+        awk '
+            /OD_RANGE/ { r = 1; next }
+            r && $1 == "SCLK:" {
+                a = $2; b = $3
+                gsub(/[^0-9]/, "", a); gsub(/[^0-9]/, "", b)
+                if (a + 0 > 0 && b + 0 >= a + 0) { print a + 0, b + 0; exit }
+            }
+        ' "$f"
+    done
+}
+
 # TDP availability follows Steam: it is shown only while steamos-manager
 # exports TdpLimit1. On the Ally X that happens in the performance profile
 # (steamos-manager device config sets performance_profile = "performance").
@@ -316,6 +334,8 @@ profile_set() { # name
         sleep 0.2
         steam_sync_tdp >/dev/null 2>&1 || true
     fi
+    steam_sync_gpu >/dev/null 2>&1 || true
+    steam_sync_charge >/dev/null 2>&1 || true
     return 0
 }
 
@@ -347,8 +367,13 @@ json_state() {
         gpu_level="$(sm_str "$gpu_bus" "$IF_GPU" GpuPerformanceLevel)"
         [ "$gpu_level" = "manual" ] && gpu_manual=true
         gpu_clock="$(sm_uint "$gpu_bus" "$IF_GPU" ManualGpuClock)"
-        gpu_cmin="$(sm_uint "$gpu_bus" "$IF_GPU" ManualGpuClockMin)"
-        gpu_cmax="$(sm_uint "$gpu_bus" "$IF_GPU" ManualGpuClockMax)"
+        local hw_range
+        if hw_range="$(gpu_hw_range)" && [ -n "$hw_range" ]; then
+            read -r gpu_cmin gpu_cmax <<<"$hw_range"
+        else
+            gpu_cmin="$(sm_uint "$gpu_bus" "$IF_GPU" ManualGpuClockMin)"
+            gpu_cmax="$(sm_uint "$gpu_bus" "$IF_GPU" ManualGpuClockMax)"
+        fi
     fi
 
     batt_bus="$(sm_bus_for "$IF_BATT" || true)"
@@ -442,12 +467,53 @@ steam_sync_tdp() {
     fi
 }
 
+# GPU manual clock: nested ManualGPUClockEnabled / ManualGPUClockHz blocks.
+# Available in every profile, so never cleared on profile changes.
+steam_sync_gpu() {
+    [ -n "$(steam_config)" ] || return 0
+    local bus level clk cur enabled hz
+    bus="$(sm_bus_for "$IF_GPU" || true)"
+    [ -n "$bus" ] || return 0
+    level="$(sm_str "$bus" "$IF_GPU" GpuPerformanceLevel)"
+    cur="$(steam_vdf get-gpu 2>/dev/null)"
+    read -r enabled hz <<<"$cur"
+    [ -n "${enabled:-}" ] || enabled=0
+    if [ "$level" = "manual" ]; then
+        clk="$(sm_uint "$bus" "$IF_GPU" ManualGpuClock)"
+        [ "$clk" -gt 0 ] || return 0
+        if [ "$enabled" != "1" ] || [ "${hz:-}" != "$clk" ]; then
+            steam_vdf set-gpu 1 "$clk" && echo " gpu=${clk}"
+        fi
+    elif [ "$enabled" != "0" ]; then
+        steam_vdf set-gpu 0 && echo " gpu=off"
+    fi
+}
+
+# Battery charge limit: flat ChargeLimitEnabled / ChargeLimit keys in SteamOS.
+steam_sync_charge() {
+    [ -n "$(steam_config)" ] || return 0
+    local bus limit cur enabled val
+    bus="$(sm_bus_for "$IF_BATT" || true)"
+    [ -n "$bus" ] || return 0
+    limit="$(sm_uint "$bus" "$IF_BATT" MaxChargeLevel)"
+    cur="$(steam_vdf get-charge 2>/dev/null)"
+    read -r enabled val <<<"$cur"
+    [ -n "${enabled:-}" ] || enabled=0
+    if [ "$limit" -gt 0 ] 2>/dev/null && [ "$limit" -le 100 ]; then
+        if [ "$enabled" != "1" ] || [ "${val:-}" != "$limit" ]; then
+            steam_vdf set-charge 1 "$limit" && echo " charge=${limit}"
+        fi
+    elif [ "$enabled" != "0" ] || [ -n "${val:-}" ]; then
+        steam_vdf set-charge 0 && echo " charge=off"
+    fi
+}
+
 # One reconciliation pass between the daemons and Steam:
 # - PPD owns platform_profile, so a profile picked in Steam becomes real there
-# - Steam keeps its own copies of profile and TDP, so changes from KDE reach
-#   Gaming Mode and a real hardware limit is persisted for Steam
+# - Steam keeps its own copies of profile, TDP, GPU clock and charge limit,
+#   so changes from KDE reach Gaming Mode and hardware state is persisted
 cmd_sync() {
-    local sm ppd mapped steam changed="" tdpchanged=""
+    local sm ppd mapped steam changed="" extra
     sm="$(profile_current)"
     [ -n "$sm" ] || { echo "tdpctl: no profile backend" >&2; return 1; }
 
@@ -473,8 +539,9 @@ cmd_sync() {
         steam_profile_set "$sm" && changed="${changed} steam=${sm}"
     fi
 
-    tdpchanged="$(steam_sync_tdp)"
-    echo "${changed}${tdpchanged}" | sed 's/^ *//' | { read -r out; echo "${out:-in-sync}"; }
+    extra="$(steam_sync_tdp)$(steam_sync_gpu)$(steam_sync_charge)"
+    changed="$(printf '%s' "${changed}${extra}" | sed 's/^ *//; s/ *$//')"
+    echo "${changed:-in-sync}"
 }
 
 # ---- tray integration ------------------------------------------------------
@@ -640,22 +707,34 @@ case "$cmd" in
         if tdp_apply "$t_max"; then steam_sync_tdp >/dev/null 2>&1 || true; else exit 1; fi ;;
     set-gpu-level)
         bus="$(sm_bus_for "$IF_GPU")" || { echo "tdpctl: no GPU backend" >&2; exit 1; }
-        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" GpuPerformanceLevel s "${1:?level required}" >/dev/null ;;
+        if busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" GpuPerformanceLevel s "${1:?level required}" >/dev/null; then
+            steam_sync_gpu >/dev/null 2>&1 || true
+        else
+            exit 1
+        fi ;;
     set-gpu-clock)
         bus="$(sm_bus_for "$IF_GPU")" || { echo "tdpctl: no GPU backend" >&2; exit 1; }
-        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" ManualGpuClock u "${1:?mhz required}" >/dev/null ;;
+        if busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_GPU" ManualGpuClock u "${1:?mhz required}" >/dev/null; then
+            steam_sync_gpu >/dev/null 2>&1 || true
+        else
+            exit 1
+        fi ;;
     set-charge-limit)
         bus="$(sm_bus_for "$IF_BATT")" || { echo "tdpctl: no battery backend" >&2; exit 1; }
         if [ "${1:-off}" = off ]; then value=-1; else value="${1:?percent required}"; fi
         # "--" keeps busctl from parsing a negative value as an option
-        busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_BATT" MaxChargeLevel i -- "$value" >/dev/null ;;
+        if busctl $(bus_args "$bus") set-property "${BUS_NAME}" "${OBJ}" "$IF_BATT" MaxChargeLevel i -- "$value" >/dev/null; then
+            steam_sync_charge >/dev/null 2>&1 || true
+        else
+            exit 1
+        fi ;;
     tray-add) tray_add ;;
     tray-remove) tray_remove ;;
     tray-cleanup) tray_cleanup ;;
     sync) cmd_sync ;;
     steam-get) steam_profile_get ;;
     steam-set) steam_profile_set "${1:?profile name required}" ;;
-    version) echo "tdpctl 1.3" ;;
+    version) echo "tdpctl 1.4" ;;
     *)
         echo "Usage: tdpctl <json|probe|set-profile|set-tdp|enable-tdp|disable-tdp|set-gpu-level|set-gpu-clock|set-charge-limit|tray-add|tray-remove|version>" >&2
         exit 2

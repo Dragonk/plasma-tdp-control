@@ -153,6 +153,55 @@ def remove_block(lines, name):
     return True
 
 
+def find_flat(lines, s_open, s_close, key):
+    pat = re.compile(r'^(\s*)"' + re.escape(key) + r'"(\s*)"([^"]*)"(\s*)$')
+    for i in range(s_open + 1, s_close):
+        m = pat.match(clean(lines[i]))
+        if m:
+            return i, m
+    return None, None
+
+
+def get_flat(lines, steam, key):
+    if not steam:
+        return None
+    _, s_open, s_close = steam
+    _, m = find_flat(lines, s_open, s_close, key)
+    return m.group(3) if m else None
+
+
+def set_flat(lines, key, value):
+    steam = steam_block(lines)
+    if not steam:
+        return False
+    _, s_open, s_close = steam
+    idx, m = find_flat(lines, s_open, s_close, key)
+    if idx is not None:
+        ending = "\r\n" if lines[idx].endswith("\r\n") else "\n"
+        lines[idx] = f'{m.group(1)}"{key}"{m.group(2)}"{value}"{m.group(4)}{ending}'
+        return True
+    child_indent = "\t\t"
+    for i in range(s_open + 1, s_close):
+        stripped = clean(lines[i])
+        if stripped.strip():
+            child_indent = re.match(r"^\s*", stripped).group(0)
+            break
+    ending = "\r\n" if lines[s_close].endswith("\r\n") else "\n"
+    lines.insert(s_close, f'{child_indent}"{key}"\t\t"{value}"{ending}')
+    return True
+
+
+def remove_flat(lines, key):
+    steam = steam_block(lines)
+    if not steam:
+        return True
+    _, s_open, s_close = steam
+    idx, _ = find_flat(lines, s_open, s_close, key)
+    if idx is not None:
+        del lines[idx]
+    return True
+
+
 def main():
     if len(sys.argv) < 2:
         print(
@@ -185,6 +234,22 @@ def main():
         limit = get_block_value(lines, steam, "TDPLimit") or ""
         print(f"{enabled} {limit}".rstrip())
         return 0
+    if cmd == "get-gpu":
+        if not steam:
+            print("0")
+            return 0
+        enabled = get_block_value(lines, steam, "ManualGPUClockEnabled") or "0"
+        hz = get_block_value(lines, steam, "ManualGPUClockHz") or ""
+        print(f"{enabled} {hz}".rstrip())
+        return 0
+    if cmd == "get-charge":
+        if not steam:
+            print("0")
+            return 0
+        enabled = get_flat(lines, steam, "ChargeLimitEnabled") or "0"
+        limit = get_flat(lines, steam, "ChargeLimit") or ""
+        print(f"{enabled} {limit}".rstrip())
+        return 0
     if cmd == "set-profile":
         if len(sys.argv) < 3:
             return 2
@@ -207,6 +272,38 @@ def main():
         else:
             remove_block(lines, "TDPLimit")
             remove_block(lines, "TDPLimitEnabled")
+        write_lines(path, lines)
+        return 0
+    if cmd == "set-gpu":
+        if len(sys.argv) < 3:
+            return 2
+        enabled = sys.argv[2]
+        if enabled == "1":
+            if len(sys.argv) < 4:
+                return 2
+            if not set_block_value(lines, "ManualGPUClockEnabled", "1"):
+                return 1
+            if not set_block_value(lines, "ManualGPUClockHz", sys.argv[3]):
+                return 1
+        else:
+            if not set_block_value(lines, "ManualGPUClockEnabled", "0"):
+                return 1
+        write_lines(path, lines)
+        return 0
+    if cmd == "set-charge":
+        if len(sys.argv) < 3:
+            return 2
+        enabled = sys.argv[2]
+        if enabled == "1":
+            if len(sys.argv) < 4:
+                return 2
+            if not set_flat(lines, "ChargeLimitEnabled", "1"):
+                return 1
+            if not set_flat(lines, "ChargeLimit", sys.argv[3]):
+                return 1
+        else:
+            remove_flat(lines, "ChargeLimit")
+            remove_flat(lines, "ChargeLimitEnabled")
         write_lines(path, lines)
         return 0
     print(f"tdpctl-vdf: unknown command: {cmd}", file=sys.stderr)
