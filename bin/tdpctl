@@ -883,7 +883,7 @@ case "$cmd" in
     restore) cmd_restore ;;
     steam-get) steam_profile_get ;;
     steam-set) steam_profile_set "${1:?profile name required}" ;;
-    version) echo "tdpctl 1.5" ;;
+    version) echo "tdpctl 1.5.1" ;;
     *)
         echo "Usage: tdpctl <json|probe|set-profile|set-tdp|enable-tdp|disable-tdp|set-gpu-level|set-gpu-clock|set-charge-limit|tray-add|tray-remove|version>" >&2
         exit 2

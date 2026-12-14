@@ -3,6 +3,7 @@ Description=Restore TDP Control settings before Steam starts
 After=steamos-manager.service graphical-session.target
 Before=xdg-desktop-autostart.target app-steam@autostart.service steam-launcher.service
 Wants=steamos-manager.service
+PartOf=graphical-session.target
 
 [Service]
 Type=oneshot

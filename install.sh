@@ -37,12 +37,16 @@ install_files() {
     install -m 755 "${SRC}/bin/tdpctl-vdf" "${BIN_DIR}/tdpctl-vdf"
 
     echo "2/5 Installing systemd user units (restore before Steam + state saver)"
-    install -d "${UNIT_DIR}" "${UNIT_DIR}/app-steam@autostart.service.d"
+    install -d "${UNIT_DIR}" \
+        "${UNIT_DIR}/app-steam@autostart.service.d" \
+        "${UNIT_DIR}/steam-launcher.service.d"
     install -m 644 "${SRC}/systemd/tdpctl-restore.service" "${UNIT_DIR}/tdpctl-restore.service"
     install -m 644 "${SRC}/systemd/tdpctl-state.service" "${UNIT_DIR}/tdpctl-state.service"
     install -m 644 "${SRC}/systemd/tdpctl-state.timer" "${UNIT_DIR}/tdpctl-state.timer"
     install -m 644 "${SRC}/systemd/app-steam@autostart.service.d/tdpctl.conf" \
         "${UNIT_DIR}/app-steam@autostart.service.d/tdpctl.conf"
+    install -m 644 "${SRC}/systemd/steam-launcher.service.d/tdpctl.conf" \
+        "${UNIT_DIR}/steam-launcher.service.d/tdpctl.conf"
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload >/dev/null 2>&1 || true
         systemctl --user enable tdpctl-restore.service >/dev/null 2>&1 || true
@@ -91,6 +95,8 @@ uninstall_files() {
     rm -f "${UNIT_DIR}/tdpctl-restore.service" "${UNIT_DIR}/tdpctl-state.service" "${UNIT_DIR}/tdpctl-state.timer"
     rm -f "${UNIT_DIR}/app-steam@autostart.service.d/tdpctl.conf"
     rmdir "${UNIT_DIR}/app-steam@autostart.service.d" 2>/dev/null || true
+    rm -f "${UNIT_DIR}/steam-launcher.service.d/tdpctl.conf"
+    rmdir "${UNIT_DIR}/steam-launcher.service.d" 2>/dev/null || true
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload >/dev/null 2>&1 || true
     fi
