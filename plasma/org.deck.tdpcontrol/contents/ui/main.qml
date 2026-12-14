@@ -49,6 +49,8 @@ PlasmoidItem {
     }
 
     function profileName(id) {
+        if (!id)
+            return "";
         var pl = {"low-power": "Oszczędny", "power-saver": "Oszczędny", "balanced": "Zbalansowany", "performance": "Wydajny"};
         var en = {"low-power": "Power Saver", "power-saver": "Power Saver", "balanced": "Balanced", "performance": "Performance"};
         var fallback = id.split(/[-_]/).map(function (w) { return w.charAt(0).toUpperCase() + w.slice(1); }).join(" ");
